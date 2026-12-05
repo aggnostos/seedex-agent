@@ -639,14 +639,20 @@ remove it first, or rotate its credentials with: sdx proxy rotate $proto"
 
 svc_remove() {
 	need_root
-	local proto="${1:-}" port
-	[ -n "$proto" ] || usage "sdx proxy remove <protocol>"
-	_proto_configured "$proto" || die "$proto is not configured"
-	port=$(_proto_get "$proto" port)
+	local proto
+	local -A ports=()
+	[ $# -gt 0 ] || usage "sdx proxy remove <protocol> ..."
+	for proto in "$@"; do
+		[ -n "$proto" ] || usage "sdx proxy remove <protocol> ..."
+		_proto_configured "$proto" || die "$proto is not configured"
+		ports[$proto]=$(_proto_get "$proto" port)
+	done
 
-	firewall_delete "seedex-proxy-$proto"
-	rm -f "$(_proto_file "$proto")"
-	echo "Removed $proto (port $port closed)"
+	for proto in "$@"; do
+		firewall_delete "seedex-proxy-$proto"
+		rm -f "$(_proto_file "$proto")"
+		echo "Removed $proto (port ${ports[$proto]} closed)"
+	done
 	_apply
 }
 
@@ -870,7 +876,7 @@ stop	Stop the service
 restart	Restart the service
 config	Show connection credentials
 add <protocol> <port>	Add a protocol	Add a protocol on a port and open it: $PROXY_PROTOCOLS
-remove <protocol>	Remove a protocol	Remove a protocol and close its port
+remove <protocol> ...	Remove protocols	Remove protocols and close their ports
 export [protocol] [-o DIR | --link [--base64]]	Export the client config	Export the client config, to stdout or DIR: every protocol in one, measured by urltest, or the one named; --link prints share links (TLS ones with insecure=1), --base64 encodes them as a subscription
 rotate [protocol]	Regenerate credentials	Regenerate credentials of one protocol or all, keeping ports
 EOF

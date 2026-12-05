@@ -252,12 +252,17 @@ revoke it first with: sdx link remove $router"
 
 svc_remove() {
 	need_root
-	local router="${1:-}"
-	[ -n "$router" ] || usage "sdx link remove <router>"
-	_check_name "$router"
-	[ -f "$LINK_ROUTERS/$router.token" ] || die "router '$router' is not paired"
-	rm -f "$LINK_ROUTERS/$router.token"
-	echo "Router '$router' unpaired"
+	local router
+	[ $# -gt 0 ] || usage "sdx link remove <router> ..."
+	for router in "$@"; do
+		[ -n "$router" ] || usage "sdx link remove <router> ..."
+		_check_name "$router"
+		[ -f "$LINK_ROUTERS/$router.token" ] || die "router '$router' is not paired"
+	done
+	for router in "$@"; do
+		rm -f "$LINK_ROUTERS/$router.token"
+		echo "Router '$router' unpaired"
+	done
 }
 
 svc_rotate() {
@@ -277,7 +282,7 @@ start	Start the service
 stop	Stop the service
 restart	Restart the service
 add <router>	Pair a router
-remove <router>	Unpair a router
+remove <router> ...	Unpair routers
 rotate	Regenerate the certificate	Regenerate the API certificate (every router must pair again)
 EOF
 }

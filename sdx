@@ -136,7 +136,7 @@ cmd_help() {
 	)
 	echo "Usage: sdx [<service>]                      Status of the server, or of one service"
 	echo "       sdx <service> <action> [options]     service: vpn, proxy, link"
-	echo "       sdx <action> [options]               every service that has the action"
+	echo "       sdx <action> [options]               every service that has the action, except remove"
 	echo
 	section "Service:"
 	echo "  start | stop | restart        Control the service"
@@ -150,10 +150,13 @@ cmd_help() {
 	echo "  add <protocol> <port>         proxy: add a protocol on a port and open it"
 	echo "                                  $protocols"
 	echo "  add <router>                  link: issue a token for a router and print its command"
-	echo "  remove <protocol> {<name>|--all}"
-	echo "                                vpn: revoke a client"
-	echo "  remove <protocol>             proxy: remove a protocol and close its port"
-	echo "  remove <router>               link: unpair a router"
+	echo "  remove <protocol> {<name> ... | --all}"
+	echo "                                vpn: revoke clients"
+	echo "  remove <protocol> ...         proxy: remove protocols and close their ports"
+	echo "  remove <router> ...           link: unpair routers"
+	echo "  export [<protocol> [<name> ...]] [-o DIR | --output DIR]"
+	echo "                                vpn: export client configs"
+	echo "  Use a service name with remove: sdx {vpn|proxy|link} remove ..."
 	echo
 	section "Server:"
 	echo "  firewall setup|status         Configure or show the firewall"
@@ -212,6 +215,7 @@ help | -h | --help)
 		}
 		_svc "$SVC" "$ACTION" "$@"
 	else
+		[ "$ACTION" != remove ] || usage "sdx {vpn|proxy|link} remove ..."
 		_fan_out "$ACTION" "$@"
 	fi
 	;;

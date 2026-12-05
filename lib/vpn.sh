@@ -195,26 +195,28 @@ svc_add() {
 
 svc_remove() {
 	local proto="${1:-}"
-	[ -n "$proto" ] && [ $# -ge 2 ] || usage "sdx vpn remove <protocol> {<name>|--all}"
+	[ -n "$proto" ] && [ $# -ge 2 ] || usage "sdx vpn remove <protocol> {<name> ... | --all}"
 	shift
 	_vpn_call "$proto" remove "$@"
 }
 
 svc_export() {
-	local proto="" name="" dir="" p
+	local proto="" dir="" p
+	local syntax="sdx vpn export [<protocol> [<name> ...]] [-o DIR | --output DIR]"
+	local -a names=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-o | --output)
-			[ $# -ge 2 ] || usage "sdx vpn export [<protocol> [<name>]] [-o DIR]"
+			[ $# -ge 2 ] || usage "$syntax"
 			dir="${2%/}"
 			shift
 			;;
-		-*) usage "sdx vpn export [<protocol> [<name>]] [-o DIR]" ;;
+		"" | -*) usage "$syntax" ;;
 		*)
 			if [ -z "$proto" ]; then
 				proto="$1"
 			else
-				name="$1"
+				names+=("$1")
 			fi
 			;;
 		esac
@@ -226,7 +228,7 @@ svc_export() {
 		# it would hide the clients of the next one.
 		[ -n "$proto" ] || [ -n "$("vpn_${p}_clients")" ] || continue
 		[ "$first" = 1 ] || [ -n "$dir" ] || echo
-		"vpn_${p}_export" "$name" "$dir"
+		"vpn_${p}_export" "$dir" "${names[@]}"
 		first=0
 	done
 	[ "$first" = 0 ] || die "no clients — add one with: sdx vpn add <protocol> <name>"
@@ -245,10 +247,10 @@ start [<protocol>]	Start the service	Start every configured protocol, or one
 stop [<protocol>]	Stop the service	Stop every configured protocol, or one
 restart [<protocol>]	Restart the service	Restart every configured protocol, or one
 config [<protocol>]	Show connection credentials
-export [<protocol> [<name>]] [-o DIR]	Export client configs	Export client configs, all or one protocol or one client, to DIR
+export [<protocol> [<name> ...]] [-o DIR | --output DIR]	Export client configs	Export client configs, all or one protocol or the named clients, to DIR
 rotate [<protocol>]	Regenerate credentials	Regenerate keys and params (breaks every client of the protocol)
 add <protocol> [<name>]	Add a client	Add a client; protocols: $VPN_PROTOCOLS
-remove <protocol> {<name>|--all}	Revoke a client
+remove <protocol> {<name> ... | --all}	Revoke clients
 EOF
 }
 

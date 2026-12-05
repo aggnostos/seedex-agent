@@ -336,16 +336,18 @@ wg_remove() {
 	need_root
 	_wg_lock
 	shift
-	local all=0 name=""
-	while [ $# -gt 0 ]; do
-		case "$1" in
-		--all) all=1 ;;
-		-*) usage "sdx vpn remove $WG_PROTO {<name>|--all}" ;;
-		*) name="$1" ;;
-		esac
-		shift
-	done
-	[ -n "$name" ] || [ "$all" = 1 ] || usage "sdx vpn remove $WG_PROTO {<name>|--all}"
+	local syntax="sdx vpn remove $WG_PROTO {<name> ... | --all}"
+	local all=0 name
+	[ $# -gt 0 ] || usage "$syntax"
+	if [ $# -eq 1 ] && [ "$1" = --all ]; then
+		all=1
+	else
+		for name in "$@"; do
+			case "$name" in
+			"" | -*) usage "$syntax" ;;
+			esac
+		done
+	fi
 	[ -f "$WG_CONFIG" ] || die "$WG_PROTO is not configured"
 
 	local -a targets=()
@@ -357,8 +359,10 @@ wg_remove() {
 		done
 		[ "${#targets[@]}" -gt 0 ] || die "no clients to remove"
 	else
-		[ -f "$WG_CLIENTS/$name.conf" ] || die "client '$name' not found"
-		targets=("$name")
+		for name in "$@"; do
+			[ -f "$WG_CLIENTS/$name.conf" ] || die "client '$name' not found"
+		done
+		targets=("$@")
 	fi
 
 	backup_file "$WG_CONFIG"
@@ -388,12 +392,14 @@ wg_clients() {
 
 wg_export() {
 	wg_profile "$1"
-	shift
-	local name="${1:-}" dir="${2:-}" c first=1 path
+	local dir="$2" name c first=1 path
+	shift 2
 	local -a clients=()
-	if [ -n "$name" ]; then
-		[ -f "$WG_CLIENTS/$name.conf" ] || die "$WG_PROTO client '$name' not found"
-		clients=("$name")
+	if [ $# -gt 0 ]; then
+		for name in "$@"; do
+			[ -f "$WG_CLIENTS/$name.conf" ] || die "$WG_PROTO client '$name' not found"
+		done
+		clients=("$@")
 	else
 		mapfile -t clients < <(wg_clients "$WG_PROTO")
 		[ "${#clients[@]}" -gt 0 ] || die "$WG_PROTO has no clients — run: sdx vpn add $WG_PROTO <name>"

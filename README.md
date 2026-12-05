@@ -103,6 +103,20 @@ $ sdx
 
 ## Where to go next
 
+Pass names separated by spaces to work with several existing entries. For
+example, `sdx vpn export wg phone laptop -o ./configs` exports two WireGuard
+client configs.
+
+```text
+sdx vpn export [<protocol> [<name> ...]] [-o DIR | --output DIR]
+sdx vpn remove <protocol> {<name> ... | --all}
+sdx proxy remove <protocol> ...
+sdx link remove <router> ...
+```
+
+Always specify a service for `remove`. Use `--all` on its own after the VPN
+protocol, not alongside client names.
+
 - [Getting started](https://docs.seedex.net/getting-started) walks you through the full setup, router included.
 - [seedex-agent user guide](https://docs.seedex.net/user-guide/seedex-agent) describes every `sdx` command on the server.
 - [Developer guide](https://docs.seedex.net/developer-guide/seedex-agent) covers building, linting, and the project structure.
