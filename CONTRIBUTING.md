@@ -20,7 +20,7 @@ A small fix goes straight to a pull request. A new feature or a change in behavi
 
 ## Set up
 
-The Link API build needs Go 1.22. The lint needs shfmt 3.13 and shellcheck 0.11. Trying a build needs a server on Ubuntu 24.04 or later. The [developer guide](https://docs.seedex.net/developer-guide/seedex-agent) describes the project structure, the build, and how to install a build on a server.
+The Link API build needs Go 1.22. The lint needs shfmt 3.13 and shellcheck 0.12. Trying a build needs a server on Ubuntu 24.04 or later. The [developer guide](https://docs.seedex.net/developer-guide/seedex-agent) describes the project structure, the build, and how to install a build on a server.
 
 ## Code style
 
