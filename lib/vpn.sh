@@ -234,6 +234,15 @@ svc_export() {
 	[ "$first" = 0 ] || die "no clients — add one with: sdx vpn add <protocol> <name>"
 }
 
+vpn_ip_sync() {
+	local ip="$1" p n total=0
+	for p in $(_vpn_configured); do
+		n=$("vpn_${p}_ip_sync" "$ip")
+		total=$((total + n))
+	done
+	echo "$total"
+}
+
 svc_rotate() {
 	local p
 	for p in $(_vpn_targets "${1:-}"); do

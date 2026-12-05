@@ -8,7 +8,7 @@ WG_LOG_DIR="/var/log/seedex-vpn"
 
 wg_bind() {
 	local proto="$1" action
-	for action in port packages configured active provision genconfig add remove clients export rotate config status start stop upgrade; do
+	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate config status start stop upgrade; do
 		eval "vpn_${proto}_${action}() { wg_${action} $proto \"\$@\"; }"
 	done
 }
@@ -418,6 +418,24 @@ wg_export() {
 			first=0
 		fi
 	done
+}
+
+# Points the Endpoint of every client config at the given address; the
+# port stays. Prints how many configs changed.
+wg_ip_sync() {
+	wg_profile "$1"
+	need_root
+	_wg_lock
+	local ip="$2" f host n=0
+	for f in "$WG_CLIENTS"/*.conf; do
+		[ -f "$f" ] || continue
+		host=$(sed -n 's/^Endpoint = \(.*\):[0-9]*$/\1/p' "$f")
+		[ -n "$host" ] && [ "$host" != "$ip" ] || continue
+		sed -i "s/^Endpoint = .*:\([0-9]*\)$/Endpoint = $ip:\1/" "$f"
+		n=$((n + 1))
+	done
+	[ "$n" = 0 ] || log_event "$WG_LOG" "Endpoint of $n client configs set to $ip"
+	echo "$n"
 }
 
 wg_rotate() {
