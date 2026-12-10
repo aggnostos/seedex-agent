@@ -4,7 +4,6 @@
 SEEDEX_WIREGUARD_SH=1
 
 WG_ROOT="/etc/seedex/vpn"
-WG_LOG_DIR="/var/log/seedex-vpn"
 
 wg_bind() {
 	local proto="$1" action
@@ -21,7 +20,6 @@ wg_profile() {
 	WG_CLIENTS="$WG_DIR/clients"
 	WG_NAME="seedex-vpn-$WG_PROTO"
 	WG_SERVICE="$WG_QUICK@$WG_IFACE"
-	WG_LOG="$WG_LOG_DIR/$WG_PROTO.log"
 }
 
 _wg_foreign() {
@@ -99,9 +97,18 @@ wg_genconfig() {
 	echo "configured $WG_PROTO (port $WG_PORT/udp)"
 }
 
+# Puts the messages of wg-quick under the tag 'sdx vpn logs' reads.
+_wg_journal() {
+	local dir="/etc/systemd/system/$WG_SERVICE.service.d"
+	mkdir -p "$dir"
+	printf '[Service]\nSyslogIdentifier=seedex-vpn\n' >"$dir/50-seedex-journal.conf"
+	systemctl daemon-reload
+}
+
 _wg_enable_service() {
 	systemctl cat "$WG_QUICK@.service" >/dev/null 2>&1 ||
 		die_hint "$WG_QUICK@.service not found" "install.sh vpn"
+	_wg_journal
 	systemctl enable "$WG_SERVICE" >/dev/null 2>&1
 }
 
@@ -137,11 +144,9 @@ wg_provision() {
 	_wg_migrate_layout
 	[ -f "$WG_CONFIG" ] || wg_genconfig "$WG_PROTO"
 	_wg_enable_service
-	mkdir -p "$WG_LOG_DIR"
 	vpn_host_provision
 	firewall_allow "$(wg_port "$WG_PROTO")"
 	firewall_route_allow "$WG_IFACE" "$WG_NAME"
-	logrotate_install "$WG_NAME" "$WG_LOG"
 }
 
 wg_start() {
@@ -152,7 +157,7 @@ wg_start() {
 		return
 	fi
 	_wg_systemctl start
-	log_event "$WG_LOG" "Started $WG_IFACE"
+	log_change vpn "started $WG_PROTO"
 	echo "$WG_PROTO: started"
 }
 
@@ -164,7 +169,7 @@ wg_stop() {
 		return
 	fi
 	_wg_systemctl stop
-	log_event "$WG_LOG" "Stopped $WG_IFACE"
+	log_change vpn "stopped $WG_PROTO"
 	echo "$WG_PROTO: stopped"
 }
 
@@ -172,13 +177,13 @@ wg_restart() {
 	wg_profile "$1"
 	need_root
 	_wg_systemctl restart
-	log_event "$WG_LOG" "Restarted $WG_IFACE"
+	log_change vpn "restarted $WG_PROTO"
 	echo "$WG_PROTO: restarted"
 }
 
 _wg_systemctl() {
 	systemctl "$1" "$WG_SERVICE" 2>/dev/null ||
-		die_hint "cannot $1 $WG_SERVICE" "journalctl -u $WG_SERVICE"
+		die_hint "cannot $1 $WG_SERVICE" "sdx vpn logs"
 }
 
 wg_check_name() {
@@ -192,6 +197,7 @@ wg_check_name() {
 wg_upgrade() {
 	wg_profile "$1"
 	_wg_migrate_layout
+	_wg_journal
 	vpn_forwarding_enable || true
 	! command -v ufw >/dev/null 2>&1 || firewall_rules
 	_wg_hook maintain
@@ -310,10 +316,8 @@ EOF
 		(umask 077 && echo "$psk" >"$pskfile")
 		"$WG_TOOL" set "$WG_IFACE" peer "$pub" preshared-key "$pskfile" allowed-ips "$allowed"
 		rm -f "$pskfile"
-		log_event "$WG_LOG" "Added client '$name' (hot-reload)"
-	else
-		log_event "$WG_LOG" "Added client '$name'"
 	fi
+	log_change vpn "added $WG_PROTO client '$name'"
 
 	echo "added $WG_PROTO client '$name'"
 	field "Config:" "$WG_CLIENTS/$name.conf"
@@ -370,10 +374,8 @@ wg_remove() {
 		rm -f "$WG_CLIENTS/$c.conf"
 		if [ -n "$pub" ] && ip link show "$WG_IFACE" &>/dev/null; then
 			"$WG_TOOL" set "$WG_IFACE" peer "$pub" remove
-			log_event "$WG_LOG" "Removed client '$c' (hot-reload)"
-		else
-			log_event "$WG_LOG" "Removed client '$c'"
 		fi
+		log_change vpn "removed $WG_PROTO client '$c'"
 		echo "removed $WG_PROTO client '$c'"
 	done
 }
@@ -431,7 +433,7 @@ wg_ip_sync() {
 		sed -i "s/^Endpoint = .*:\([0-9]*\)$/Endpoint = $ip:\1/" "$f"
 		n=$((n + 1))
 	done
-	[ "$n" = 0 ] || log_event "$WG_LOG" "Endpoint of $n client configs set to $ip"
+	[ "$n" = 0 ] || log_change vpn "updated $WG_PROTO client configs ($n, endpoint $ip)"
 	echo "$n"
 }
 
@@ -454,5 +456,6 @@ wg_rotate() {
 	_wg_hook params_reset
 	wg_genconfig "$WG_PROTO" >/dev/null
 	[ "$was_running" = 0 ] || wg_start "$WG_PROTO" >/dev/null
+	log_change vpn "rotated $WG_PROTO credentials"
 	echo "rotated $WG_PROTO credentials"
 }

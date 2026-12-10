@@ -101,26 +101,9 @@ indent() {
 	sed 's/^/  /'
 }
 
-log_event() {
-	local file="$1"
-	shift
-	mkdir -p "$(dirname "$file")"
-	printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$file"
-}
-
-logrotate_install() {
-	local name="$1" file="$2"
-	cat >"/etc/logrotate.d/$name" <<EOF
-$file {
-    daily
-    rotate 7
-    compress
-    delaycompress
-    missingok
-    notifempty
-    copytruncate
-}
-EOF
+# Records a change once it has happened: <service> <message>.
+log_change() {
+	logger -t "seedex-$1" -p daemon.info -- "$1: $2" 2>/dev/null || true
 }
 
 _unit_disabled() {

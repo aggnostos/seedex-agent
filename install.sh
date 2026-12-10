@@ -62,6 +62,15 @@ install -m 0644 "$SRC/version" "$LIBDIR/version"
 install -m 0755 "$SRC/sdx" "$BINDIR/sdx"
 echo "  $BINDIR/sdx"
 
+# The services log to the journal, which Ubuntu may keep in memory only.
+check_journal() {
+	local id
+	id=$(cat /etc/machine-id 2>/dev/null) || id=""
+	[ ! -f "/var/log/journal/$id/system.journal" ] || return 0
+	printf 'warning: the journal is not kept across reboots\n' >&2
+	printf 'hint: set Storage=persistent in /etc/systemd/journald.conf and run: systemctl restart systemd-journald\n' >&2
+}
+
 run_lib() {
 	local svc="$1" fn="$2" what="$3" rc
 	set +e
@@ -84,6 +93,7 @@ provision() {
 	echo
 }
 
+check_journal
 echo
 if [ "$SVC" = files ]; then
 	[ -x /usr/local/bin/seedex-link ] || provision link

@@ -86,7 +86,8 @@ _fingerprint() {
 		openssl dgst -sha256 -binary | base64)"
 }
 
-_install_service() {
+# <port>
+_write_unit() {
 	cat >"$SERVICE_FILE" <<EOU
 [Unit]
 Description=Seedex link API
@@ -95,7 +96,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BINARY -listen :$LINK_PORT -dir $LINK_DIR
+ExecStart=$BINARY -listen :$1 -dir $LINK_DIR
+SyslogIdentifier=seedex-link
 Restart=on-failure
 RestartSec=5
 
@@ -103,6 +105,10 @@ RestartSec=5
 WantedBy=multi-user.target
 EOU
 	systemctl daemon-reload
+}
+
+_install_service() {
+	_write_unit "$LINK_PORT"
 	systemctl enable "$SERVICE" >/dev/null 2>&1
 }
 
@@ -158,7 +164,15 @@ svc_provision() {
 
 svc_upgrade() {
 	[ -x "$BINARY" ] || return 0
-	local local_build
+	local local_build port
+	# An update keeps the port the unit has, whatever the environment says.
+	port=$(_link_installed_port)
+	if [ -n "$port" ]; then
+		_write_unit "$port"
+	else
+		warn "cannot determine installed Link port"
+		hint "check ExecStart in $SERVICE.service"
+	fi
 	local_build="${SEEDEX_BUILD_DIR:-}/seedex-link_linux_$(_arch)"
 	[ "$(_binary_version)" != "$SEEDEX_VERSION" ] || [ -f "$local_build" ] || return 0
 	_install_binary
@@ -184,6 +198,7 @@ svc_start() {
 		echo "link: already running"
 	else
 		_systemctl start
+		log_change link "started"
 		echo "link: started"
 	fi
 }
@@ -194,6 +209,7 @@ svc_stop() {
 	_ensure_service
 	if systemctl is-active --quiet "$SERVICE"; then
 		_systemctl stop
+		log_change link "stopped"
 		echo "link: stopped"
 	else
 		echo "link: already stopped"
@@ -205,6 +221,7 @@ svc_restart() {
 	! _link_absent || return 0
 	_ensure_service
 	_systemctl restart
+	log_change link "restarted"
 	echo "link: restarted"
 }
 
@@ -244,6 +261,7 @@ svc_add() {
 	chmod 600 "$LINK_ROUTERS/$router.token"
 
 	fp=$(_fingerprint)
+	log_change link "added router '$router'"
 	echo "added router '$router'"
 	echo
 	printf '%-13s %s\n' "URL:" "$url"
@@ -270,6 +288,7 @@ svc_remove() {
 	done
 	for router in "$@"; do
 		rm -f "${LINK_ROUTERS:?}/${router:?}.token"
+		log_change link "removed router '$router'"
 		echo "removed router '$router'"
 	done
 }
@@ -290,6 +309,7 @@ svc_rotate() {
 	rm -f "${LINK_CERT:?}" "${LINK_KEY:?}"
 	_gen_cert >/dev/null
 	! systemctl is-active --quiet "$SERVICE" || _systemctl restart
+	log_change link "rotated link certificate"
 	echo "rotated link certificate ($(_fingerprint))"
 }
 

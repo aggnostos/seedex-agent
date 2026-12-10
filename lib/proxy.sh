@@ -17,9 +17,6 @@ KEY_FILE="$CONFIG_DIR/key.pem"
 SERVICE="sing-box"
 SERVICE_FILE="/etc/systemd/system/${SERVICE}.service"
 
-LOG_DIR="/var/log/seedex-proxy"
-LOG_FILE="$LOG_DIR/sing-box.log"
-
 SEEDEX_SNI_POOL="${SEEDEX_SNI_POOL:-www.microsoft.com www.apple.com www.amazon.com dl.google.com www.bing.com www.icloud.com}"
 
 _valid_sni() {
@@ -96,15 +93,21 @@ refusing to install an unverified binary; set SING_BOX_SHA256_${arch_name} in li
 }
 
 svc_upgrade() {
-	local had=0
-	[ -x "$BINARY" ] && $BINARY version 2>/dev/null | grep -q "$SING_BOX_VERSION" && had=1
+	local restart=1
+	[ -x "$BINARY" ] && $BINARY version 2>/dev/null | grep -q "$SING_BOX_VERSION" && restart=0
 	_install_packages
-	[ "$had" = 0 ] || return 0
+	[ ! -f "$SERVICE_FILE" ] || _write_unit
+	# A config of an earlier version keeps the log in a file.
+	if [ -f "$CONFIG_FILE" ] && jq -e '.log.output' "$CONFIG_FILE" >/dev/null 2>&1; then
+		_render_config
+		restart=1
+	fi
+	[ "$restart" = 1 ] || return 0
 	systemctl is-active --quiet "$SERVICE" 2>/dev/null || return 0
 	$BINARY check -c "$CONFIG_FILE" ||
 		die "the config fails 'sing-box check' with v${SING_BOX_VERSION}, sing-box keeps running the old binary until restarted"
 	systemctl restart "$SERVICE"
-	echo "sing-box restarted on v${SING_BOX_VERSION}"
+	echo "restarted sing-box (v${SING_BOX_VERSION})"
 }
 
 PROXY_PROTOCOLS="vless trojan shadowsocks shadowtls vmess hysteria2 tuic anytls"
@@ -380,8 +383,8 @@ _render_config() {
 		inbounds=$(jq -n --argjson a "$inbounds" --argjson b "$(_inbound "$p")" '$a + $b')
 	done
 	tmp=$(mktemp)
-	jq -n --arg log "$LOG_FILE" --argjson inbounds "$inbounds" '{
-		log: { level: "info", timestamp: true, output: $log },
+	jq -n --argjson inbounds "$inbounds" '{
+		log: { level: "info" },
 		inbounds: $inbounds,
 		outbounds: [{ type: "direct", tag: "direct" }]
 	}' >"$tmp"
@@ -629,6 +632,7 @@ svc_add() {
 	APPLY_UNDO="$proto"
 	_apply
 	APPLY_UNDO=""
+	log_change proxy "added proxy protocol '$proto' (port $port)"
 	echo "added proxy protocol '$proto' (port $port)"
 }
 
@@ -652,6 +656,7 @@ svc_remove() {
 	done
 	_apply
 	for proto in "$@"; do
+		log_change proxy "removed proxy protocol '$proto' (port ${ports[$proto]})"
 		echo "removed proxy protocol '$proto' (port ${ports[$proto]})"
 	done
 }
@@ -698,6 +703,7 @@ svc_rotate() {
 	APPLY_RESTORE=""
 	for p in "$@"; do rm -f "$(_proto_file "$p").prev"; done
 	for p in "$@"; do
+		log_change proxy "rotated $p credentials"
 		echo "rotated $p credentials"
 	done
 }
@@ -790,9 +796,8 @@ svc_provision() {
 	_install_packages
 
 	echo "[2/5] Setting up directories..."
-	mkdir -p "$LOG_DIR" "$PROTO_DIR"
+	mkdir -p "$PROTO_DIR"
 	chmod 700 "$PROTO_DIR"
-	echo "  $LOG_DIR"
 	echo "  $PROTO_DIR"
 
 	echo "[3/5] Rendering configuration..."
@@ -808,16 +813,13 @@ svc_provision() {
 	_install_service
 	echo "  Service installed and enabled (starts on boot)"
 
-	echo "[5/5] Configuring firewall and logrotate..."
+	echo "[5/5] Configuring firewall..."
 	# shellcheck disable=SC2046
 	firewall_apply $(_proto_port_specs)
 	echo "  Firewall configured"
-
-	logrotate_install seedex-proxy "$LOG_FILE"
-	echo "  Logrotate configured"
 }
 
-_install_service() {
+_write_unit() {
 	cat >"$SERVICE_FILE" <<EOF
 [Unit]
 Description=sing-box proxy server
@@ -825,7 +827,8 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=$BINARY run -c $CONFIG_FILE
+ExecStart=$BINARY run --disable-color -c $CONFIG_FILE
+SyslogIdentifier=seedex-proxy
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
@@ -834,6 +837,10 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 EOF
 	systemctl daemon-reload
+}
+
+_install_service() {
+	_write_unit
 	systemctl enable "$SERVICE" >/dev/null 2>&1
 }
 
@@ -854,6 +861,7 @@ svc_start() {
 		echo "proxy: already running"
 	else
 		_systemctl start
+		log_change proxy "started"
 		echo "proxy: started"
 	fi
 }
@@ -862,6 +870,7 @@ svc_stop() {
 	need_root
 	if systemctl is-active --quiet "$SERVICE"; then
 		_systemctl stop
+		log_change proxy "stopped"
 		echo "proxy: stopped"
 	elif [ -z "$(_proto_list)" ]; then
 		echo "proxy: not configured"
@@ -876,6 +885,7 @@ svc_restart() {
 		echo "proxy: not configured"
 	else
 		_systemctl restart
+		log_change proxy "restarted"
 		echo "proxy: restarted"
 	fi
 }
