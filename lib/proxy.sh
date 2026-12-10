@@ -573,33 +573,21 @@ _write_client_config() {
 	echo "$path"
 }
 
+# What the server may show of a protocol: nothing that lets a client in.
 _print_proto() {
 	local p="$1" port
 	port=$(_proto_get "$p" port)
 	section "$p ($port/$(_proto_transport "$p" | tr ' ' '+')):"
 	case "$p" in
 	vless)
-		field "UUID:" "$(_proto_get "$p" uuid)"
 		field "Public Key:" "$(_proto_get "$p" public_key)"
-		field "Short ID:" "$(_proto_get "$p" short_id)"
 		field "SNI:" "$(_proto_get "$p" sni)"
 		;;
 	shadowtls)
-		field "Password:" "$(_proto_get "$p" password)"
 		field "SNI:" "$(_proto_get "$p" sni)"
 		field "SS Method:" "$(_proto_get "$p" ss_method)"
-		field "SS Password:" "$(_proto_get "$p" ss_password)"
 		;;
-	shadowsocks)
-		field "Method:" "$(_proto_get "$p" method)"
-		field "Password:" "$(_proto_get "$p" password)"
-		;;
-	vmess) field "UUID:" "$(_proto_get "$p" uuid)" ;;
-	tuic)
-		field "UUID:" "$(_proto_get "$p" uuid)"
-		field "Password:" "$(_proto_get "$p" password)"
-		;;
-	*) field "Password:" "$(_proto_get "$p" password)" ;;
+	shadowsocks) field "Method:" "$(_proto_get "$p" method)" ;;
 	esac
 	if _proto_needs_cert "$p"; then
 		field "SNI:" "$(_cert_sni)"

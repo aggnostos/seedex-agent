@@ -217,14 +217,10 @@ wg_config() {
 	field "Network:" "${WG_NET}.0/24, ${WG_NET6}::/64"
 	_wg_load_params
 	_wg_hook params_print
-	local f found=0
-	for f in "$WG_CLIENTS"/*.conf; do
-		[ -f "$f" ] || continue
-		found=1
-		printf '  %s:\n' "$(basename "$f" .conf)"
-		indent <"$f" | indent
-	done
-	[ "$found" = 1 ] || printf '  %s\n' "no clients"
+	section "Clients:"
+	local clients
+	clients=$(wg_clients "$WG_PROTO")
+	printf '%s\n' "${clients:-no clients}" | indent
 }
 
 _wg_lock() {
