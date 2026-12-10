@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 
-SVC_ACTIONS="start stop restart config export rotate add remove"
+SVC_ENTRIES="protocols"
+SVC_ACTIONS="status start stop restart config export rotate add remove"
 
 SING_BOX_VERSION="1.14.0"
 SING_BOX_SHA256_amd64="2375de6999f4f56ab46b4fc5ddf26a6aba1d3e61a0f4e7ddec2f4690457d5f63"
@@ -75,7 +76,7 @@ refusing to install an unverified binary; set SING_BOX_SHA256_${arch_name} in li
 	echo "Downloading sing-box v${SING_BOX_VERSION} (${arch_name})..."
 	wget -q "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-${arch_name}.tar.gz" -O /tmp/sing-box.tar.gz || {
 		rm -f /tmp/sing-box.tar.gz
-		die "cannot download sing-box v${SING_BOX_VERSION} — check outbound access to github.com"
+		die_hint "cannot download sing-box v${SING_BOX_VERSION}" "check outbound access to github.com"
 	}
 
 	got=$(sha256sum /tmp/sing-box.tar.gz | awk '{print $1}')
@@ -101,7 +102,7 @@ svc_upgrade() {
 	[ "$had" = 0 ] || return 0
 	systemctl is-active --quiet "$SERVICE" 2>/dev/null || return 0
 	$BINARY check -c "$CONFIG_FILE" ||
-		die "the running config fails 'sing-box check' with v${SING_BOX_VERSION} — sing-box left running on the old binary until restarted"
+		die "the config fails 'sing-box check' with v${SING_BOX_VERSION}, sing-box keeps running the old binary until restarted"
 	systemctl restart "$SERVICE"
 	echo "sing-box restarted on v${SING_BOX_VERSION}"
 }
@@ -114,6 +115,18 @@ _proto_supported() {
 	*" $1 "*) return 0 ;;
 	esac
 	return 1
+}
+
+_proto_check() {
+	case "$1" in
+	"") usage_error "missing protocol" "$2" ;;
+	-*) usage_error "unknown option '$1'" "$2" ;;
+	esac
+	_proto_supported "$1" || usage_error "unknown protocol '$1', one of: $PROXY_PROTOCOLS" "$2"
+}
+
+_proto_need() {
+	_proto_configured "$1" || die_hint "$1 is not configured" "sdx proxy add $1 <port>"
 }
 
 _proto_transport() {
@@ -202,7 +215,7 @@ _ensure_cert() {
 		-days 3650 -nodes -subj "/CN=${sni}" \
 		-addext "subjectAltName=DNS:${sni}" 2>/dev/null
 	chmod 600 "$KEY_FILE"
-	echo "  Certificate generated for $sni (pin the name with SEEDEX_TLS_SNI)"
+	echo "generated TLS certificate ($sni)"
 }
 
 _cert_sni() {
@@ -375,7 +388,7 @@ _render_config() {
 	if [ -x "$BINARY" ] && ! $BINARY check -c "$tmp" 2>/dev/null; then
 		rm -f "$tmp"
 		_apply_undo
-		die "rendered config fails 'sing-box check' — nothing was changed"
+		die "the new config fails 'sing-box check', nothing was changed"
 	fi
 	mv "$tmp" "$CONFIG_FILE"
 	chmod 600 "$CONFIG_FILE"
@@ -384,13 +397,11 @@ _render_config() {
 _apply() {
 	_render_config
 	if systemctl is-active --quiet "$SERVICE"; then
-		systemctl restart "$SERVICE"
+		_systemctl restart
 		_still_running
-		echo "  Restarted"
 	elif systemctl is-enabled --quiet "$SERVICE" 2>/dev/null; then
-		systemctl start "$SERVICE"
+		_systemctl start
 		_still_running
-		echo "  Started"
 	fi
 }
 
@@ -415,9 +426,9 @@ _still_running() {
 	if [ -n "${APPLY_UNDO:-}${APPLY_RESTORE:-}" ]; then
 		local what
 		if [ -n "${APPLY_UNDO:-}" ]; then
-			what="$APPLY_UNDO, so $APPLY_UNDO is removed again"
+			what="$APPLY_UNDO, $APPLY_UNDO is removed again"
 		else
-			what="the new credentials, so the previous ones are back"
+			what="the new credentials, the previous ones are back"
 		fi
 		_apply_undo
 		APPLY_UNDO="" APPLY_RESTORE=""
@@ -427,9 +438,9 @@ _still_running() {
 		else
 			systemctl stop "$SERVICE"
 		fi
-		die "sing-box cannot start with $what — see: journalctl -u $SERVICE"
+		die_hint "sing-box cannot start with $what" "sdx proxy logs"
 	fi
-	die "sing-box stopped right after the start — see: journalctl -u $SERVICE"
+	die_hint "sing-box stopped right after the start" "sdx proxy logs"
 }
 
 _need_server_ip() {
@@ -547,7 +558,7 @@ _render_link() {
 			"$(_uri_enc "$(jq -r .password "$f")")" "$SERVER_IP" "$(jq -r .port "$f")" "$sni" "$tag"
 		;;
 	shadowtls)
-		die "shadowtls has no share-link format — use the JSON export"
+		die_hint "shadowtls has no share link" "sdx proxy export shadowtls"
 		;;
 	esac
 }
@@ -596,20 +607,21 @@ _print_proto() {
 }
 
 svc_add() {
+	local proto="${1:-}" port="${2:-}" other t sig="sdx proxy add <protocol> <port>"
+	_proto_check "$proto" "$sig"
+	[ -n "$port" ] || usage_error "missing port" "$sig"
+	case "$port" in
+	*[!0-9]* | ??????*) usage_error "invalid port '$port'" "$sig" ;;
+	esac
+	port=$((10#$port))
+	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || usage_error "invalid port '$port'" "$sig"
+	[ $# -eq 2 ] || usage_error "unexpected argument '$3'" "$sig"
 	need_root
 	need_cmd jq
 	need_cmd openssl
-	local proto="${1:-}" port="${2:-}" other t
-	[ -n "$proto" ] && [ -n "$port" ] || usage "sdx proxy add <protocol> <port>"
-	_proto_supported "$proto" || die "unsupported protocol: $proto
-supported: $PROXY_PROTOCOLS"
-	case "$port" in
-	*[!0-9]*) die "port must be a number: $port" ;;
-	esac
-	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "port out of range: $port"
 	[ -x "$BINARY" ] && [ -f "$SERVICE_FILE" ] || svc_provision >/dev/null
-	_proto_configured "$proto" && die "$proto is already configured on port $(_proto_get "$proto" port)
-remove it first, or rotate its credentials with: sdx proxy rotate $proto"
+	! _proto_configured "$proto" ||
+		die_hint "$proto is already configured on port $(_proto_get "$proto" port)" "sdx proxy remove $proto"
 	other=$(_port_taken_by "$port" "$proto") && die "port $port is already used by $other"
 	for t in $(_proto_transport "$proto"); do
 		other=$(_port_used_by_host "$port/$t") && die "port $port/$t is already used by $other"
@@ -620,53 +632,57 @@ remove it first, or rotate its credentials with: sdx proxy rotate $proto"
 	! _proto_needs_cert "$proto" || _ensure_cert
 	_gen_proto "$proto" "$port" >"$(_proto_file "$proto")"
 	chmod 600 "$(_proto_file "$proto")"
-	echo "Added $proto on port $port"
 
 	local spec
 	for spec in $(_proto_port_specs | grep "^${port}/"); do
 		firewall_allow "$spec"
 	done
-	echo "  Firewall: allowed $port/$(_proto_transport "$proto" | tr ' ' '+')"
 
 	APPLY_UNDO="$proto"
 	_apply
 	APPLY_UNDO=""
-	echo
-	_print_proto "$proto"
-	echo
-	echo "Client config: sdx proxy export $proto -o DIR"
+	echo "added proxy protocol '$proto' (port $port)"
 }
 
 svc_remove() {
-	need_root
-	local proto
+	local proto sig="sdx proxy remove <protocol> …"
 	local -A ports=()
-	[ $# -gt 0 ] || usage "sdx proxy remove <protocol> ..."
+	[ $# -gt 0 ] || usage_error "missing protocol" "$sig"
 	for proto in "$@"; do
-		[ -n "$proto" ] || usage "sdx proxy remove <protocol> ..."
-		_proto_configured "$proto" || die "$proto is not configured"
+		_proto_check "$proto" "$sig"
+	done
+	need_root
+	need_cmd jq
+	for proto in "$@"; do
+		_proto_need "$proto"
 		ports[$proto]=$(_proto_get "$proto" port)
 	done
 
 	for proto in "$@"; do
 		firewall_delete "seedex-proxy-$proto"
 		rm -f "$(_proto_file "$proto")"
-		echo "Removed $proto (port ${ports[$proto]} closed)"
 	done
 	_apply
+	for proto in "$@"; do
+		echo "removed proxy protocol '$proto' (port ${ports[$proto]})"
+	done
 }
 
 svc_rotate() {
+	local p port sig="sdx proxy rotate [<protocol>]"
+	[ $# -eq 0 ] || _proto_check "$1" "$sig"
+	[ $# -le 1 ] || usage_error "unexpected argument '$2'" "$sig"
 	need_root
 	need_cmd jq
-	local proto="${1:-}" p port
-	if [ -n "$proto" ]; then
-		_proto_configured "$proto" || die "$proto is not configured"
-		set -- "$proto"
+	if [ $# -gt 0 ]; then
+		_proto_need "$1"
 	else
 		# shellcheck disable=SC2046
 		set -- $(_proto_list)
-		[ $# -gt 0 ] || die "no protocols configured — add one with: sdx proxy add <protocol> <port>"
+		[ $# -gt 0 ] || {
+			echo "no configured proxy protocols"
+			return
+		}
 	fi
 	for p in "$@"; do
 		port=$(_proto_get "$p" port)
@@ -674,46 +690,49 @@ svc_rotate() {
 		cp -p "$(_proto_file "$p")" "$(_proto_file "$p").prev"
 		_gen_proto "$p" "$port" >"$(_proto_file "$p")"
 		chmod 600 "$(_proto_file "$p")"
-		echo "Rotated $p (port $port kept)"
 	done
 	APPLY_RESTORE="$*"
 	_apply
 	APPLY_RESTORE=""
 	for p in "$@"; do rm -f "$(_proto_file "$p").prev"; done
-	echo
-	for p in "$@"; do _print_proto "$p"; done
-	echo
-	echo "Every client of the rotated protocol(s) must re-import its config."
+	for p in "$@"; do
+		echo "rotated $p credentials"
+	done
 }
 
 svc_export() {
 	local protocol="" dir="" link=0 b64=0
+	local sig="sdx proxy export [<protocol>] [-o <dir> | --output <dir> | --link [--base64]]"
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-o | --output)
-			[ $# -ge 2 ] || usage "sdx proxy export [<protocol>] [-o DIR | --link [--base64]]"
+			[ -n "${2:-}" ] || usage_error "missing directory" "$sig"
 			dir="${2%/}"
+			dir="${dir:-/}"
 			shift
 			;;
 		--link) link=1 ;;
 		--base64) b64=1 ;;
-		-*) usage "sdx proxy export [<protocol>] [-o DIR | --link [--base64]]" ;;
-		*) protocol="$1" ;;
+		*)
+			_proto_check "$1" "$sig"
+			[ -z "$protocol" ] || usage_error "unexpected argument '$1'" "$sig"
+			protocol="$1"
+			;;
 		esac
 		shift
 	done
-	[ "$link" = 0 ] || [ -z "$dir" ] || usage "sdx proxy export [<protocol>] [-o DIR | --link [--base64]]"
-	[ "$b64" = 0 ] || [ "$link" = 1 ] || usage "sdx proxy export [<protocol>] --link --base64"
+	[ "$link" = 0 ] || [ -z "$dir" ] || usage_error "--link takes no directory" "$sig"
+	[ "$b64" = 0 ] || [ "$link" = 1 ] || usage_error "--base64 needs --link" "$sig"
 	need_cmd jq
 	SERVER_IP=""
 
 	if [ -n "$protocol" ]; then
-		_proto_configured "$protocol" || die "$protocol is not configured on this server"
+		_proto_need "$protocol"
 		set -- "$protocol"
 	else
 		# shellcheck disable=SC2046
 		set -- $(_proto_list)
-		[ $# -gt 0 ] || die "no protocols configured — add one with: sdx proxy add <protocol> <port>"
+		[ $# -gt 0 ] || die_hint "no protocols configured" "sdx proxy add <protocol> <port>"
 	fi
 
 	if [ "$link" = 0 ] && [ -z "$protocol" ]; then
@@ -745,7 +764,7 @@ svc_export() {
 		fi
 	done
 	[ -z "$body" ] || printf '%s\n' "$(printf '%s' "$body" | base64 -w0)"
-	[ -z "$skipped" ] || warn "skipped: $skipped — no share-link format, use the JSON export"
+	[ -z "$skipped" ] || warn "skipped $skipped: no share link"
 }
 
 svc_config() {
@@ -759,7 +778,7 @@ svc_config() {
 		_print_proto "$p"
 		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || printf '  %s\n' "no protocols configured"
+	[ "$n" -gt 0 ] || echo "no proxy protocols"
 }
 
 svc_provision() {
@@ -776,7 +795,7 @@ svc_provision() {
 
 	echo "[3/5] Rendering configuration..."
 	if [ -f "$CONFIG_FILE" ]; then
-		echo "  Config already exists — keeping it"
+		echo "  $CONFIG_FILE (kept)"
 	else
 		need_cmd jq
 		_render_config
@@ -794,9 +813,6 @@ svc_provision() {
 
 	logrotate_install seedex-proxy "$LOG_FILE"
 	echo "  Logrotate configured"
-
-	echo
-	[ -n "$(_proto_list)" ] || echo "No protocols yet — add one with: sdx proxy add <protocol> <port>"
 }
 
 _install_service() {
@@ -819,38 +835,43 @@ EOF
 	systemctl enable "$SERVICE" >/dev/null 2>&1
 }
 
+_systemctl() {
+	systemctl "$1" "$SERVICE" 2>/dev/null ||
+		die_hint "cannot $1 $SERVICE" "sdx proxy logs"
+}
+
 svc_start() {
 	need_root
 	if [ -z "$(_proto_list)" ]; then
-		echo "no protocols configured — add one with: sdx proxy add <protocol> <port>"
-		return
+		echo "proxy: not configured"
+	elif systemctl is-active --quiet "$SERVICE"; then
+		echo "proxy: already running"
+	else
+		_systemctl start
+		echo "proxy: started"
 	fi
-	if systemctl is-active --quiet "$SERVICE"; then
-		echo "Already running"
-		return
-	fi
-	systemctl start "$SERVICE"
-	echo "Started"
 }
 
 svc_stop() {
 	need_root
-	if ! systemctl is-active --quiet "$SERVICE"; then
-		echo "Not running"
-		return
+	if systemctl is-active --quiet "$SERVICE"; then
+		_systemctl stop
+		echo "proxy: stopped"
+	elif [ -z "$(_proto_list)" ]; then
+		echo "proxy: not configured"
+	else
+		echo "proxy: already stopped"
 	fi
-	systemctl stop "$SERVICE"
-	echo "Stopped"
 }
 
 svc_restart() {
 	need_root
 	if [ -z "$(_proto_list)" ]; then
-		echo "no protocols configured — add one with: sdx proxy add <protocol> <port>"
-		return
+		echo "proxy: not configured"
+	else
+		_systemctl restart
+		echo "proxy: restarted"
 	fi
-	systemctl restart "$SERVICE"
-	echo "Restarted"
 }
 
 svc_status() {
@@ -858,7 +879,8 @@ svc_status() {
 	systemctl is-active --quiet "$SERVICE" && up=1
 	status_header "Proxy" "$up"
 	if [ -f "$CONFIG_FILE" ] && [ -x "$BINARY" ] && ! $BINARY check -c "$CONFIG_FILE" &>/dev/null; then
-		field "Config:" "INVALID — see: /var/log/seedex-proxy/sing-box.log"
+		field "Config:" "invalid"
+		hint "sdx proxy logs"
 	fi
 	local p n=0
 	for p in $(_proto_list); do
@@ -866,7 +888,7 @@ svc_status() {
 		printf '    %-14s %s/%s\n' "$p" "$(_proto_get "$p" port)" "$(_proto_transport "$p" | tr ' ' '+')"
 		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || field "Protocols:" "none — add one with: sdx proxy add <protocol> <port>"
+	[ "$n" -gt 0 ] || field "Protocols:" "none"
 }
 
 svc_help() {
@@ -874,11 +896,14 @@ svc_help() {
 start	Start the service
 stop	Stop the service
 restart	Restart the service
-config	Show connection credentials
-add <protocol> <port>	Add a protocol	Add a protocol on a port and open it: $PROXY_PROTOCOLS
-remove <protocol> ...	Remove protocols	Remove protocols and close their ports
-export [protocol] [-o DIR | --link [--base64]]	Export the client config	Export the client config, to stdout or DIR: every protocol in one, measured by urltest, or the one named; --link prints share links (TLS ones with insecure=1), --base64 encodes them as a subscription
-rotate [protocol]	Regenerate credentials	Regenerate credentials of one protocol or all, keeping ports
+config	Show the server address, ports and protocol settings
+add <protocol> <port>	Add a protocol and open its port; protocols:
+	$PROXY_PROTOCOLS
+remove <protocol> …	Remove protocols and close their ports
+export [<protocol>] [-o <dir> | --output <dir> | --link [--base64]]	Print a client config with every protocol, or with one;
+	-o writes it to a directory, --link prints share links,
+	--base64 encodes them as a subscription
+rotate [<protocol>]	Issue new credentials, the ports stay
 EOF
 }
 
@@ -887,15 +912,11 @@ svc_dispatch() {
 	shift
 
 	case "$action" in
-	start) svc_start ;;
-	stop) svc_stop ;;
-	restart) svc_restart ;;
-	status) svc_status ;;
-	config) svc_config ;;
-	add) svc_add "$@" ;;
-	remove) svc_remove "$@" ;;
-	export) svc_export "$@" ;;
-	rotate) svc_rotate "$@" ;;
+	start | stop | restart | status | config)
+		no_args "sdx proxy $action" "$@"
+		"svc_$action"
+		;;
+	add | remove | export | rotate) "svc_$action" "$@" ;;
 	*) return 127 ;;
 	esac
 }

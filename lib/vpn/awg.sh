@@ -69,7 +69,7 @@ _awg_gen_params() {
 	if _awg_has_cps; then
 		i1=$(_awg_gen_i1)
 	else
-		echo "  note: this build rejects CPS packets — I1 left unset" >&2
+		warn "this amneziawg build rejects CPS packets, I1 stays unset"
 	fi
 
 	cat <<EOF
@@ -112,10 +112,10 @@ vpn_awg_params_reset() {
 }
 
 vpn_awg_params_load() {
-	[ -f "$WG_DIR/$AWG_PARAMS_FILE" ] || die "AWG params missing — run: sdx vpn rotate awg"
+	[ -f "$WG_DIR/$AWG_PARAMS_FILE" ] || die_hint "AmneziaWG parameters are missing" "sdx vpn rotate awg"
 	# shellcheck disable=SC1090
 	. "$WG_DIR/$AWG_PARAMS_FILE"
-	[ "${AWG_PARAMS_VERSION:-1}" = 2 ] || die "this server holds AmneziaWG 1.x parameters — reissue them: sdx vpn rotate awg"
+	[ "${AWG_PARAMS_VERSION:-1}" = 2 ] || die_hint "this server holds AmneziaWG 1.x parameters" "sdx vpn rotate awg"
 }
 
 # shellcheck disable=SC2154
@@ -161,11 +161,10 @@ _awg_check_floor() {
 		return 0
 	}
 	[ "$build" -ge "$floor" ] && return 0
-	warn "$pkg $version is older than the tested baseline ($floor)."
-	warn "The PPA does not build every series equally often; this one is behind."
-	warn "Either pick a series with a current build:"
-	warn "  AWG_PPA_SUITE=noble ./install.sh vpn"
-	die "or accept the older build with SEEDEX_AWG_MIN_BUILD=0."
+	warn "$pkg $version is older than the tested baseline ($floor)"
+	hint "pick another series: AWG_PPA_SUITE=noble ./install.sh vpn"
+	hint "or accept this build: SEEDEX_AWG_MIN_BUILD=0"
+	exit 1
 }
 
 _pkg_installed() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null || true; }
@@ -180,7 +179,7 @@ vpn_awg_install() {
 		apt-get install -y -qq software-properties-common ||
 		die "cannot install software-properties-common"
 	add-apt-repository -y "$AWG_PPA" >/dev/null ||
-		die "cannot add $AWG_PPA — check outbound access to launchpad.net"
+		die_hint "cannot add $AWG_PPA" "check outbound access to launchpad.net"
 
 	if [ -n "$AWG_PPA_SUITE" ]; then
 		echo "  pinning the PPA to '$AWG_PPA_SUITE'"
@@ -190,7 +189,7 @@ vpn_awg_install() {
 	fi
 
 	apt-get update -qq ||
-		echo "  warning: apt-get update reported errors" >&2
+		warn "apt-get update reported errors"
 
 	echo "[2/3] Resolving versions..."
 	local pkg installed candidate want stale=0
@@ -200,11 +199,7 @@ vpn_awg_install() {
 		[ -n "$candidate" ] && [ "$candidate" != "(none)" ] || {
 			local series
 			series=$(lsb_release -cs 2>/dev/null || echo 'this release')
-			warn "$pkg is not offered by $AWG_PPA on $series."
-			warn "The PPA does not build for every release. Pick a series it has"
-			warn "— see https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu/dists/ —"
-			warn "and rerun, e.g.:"
-			die "  AWG_PPA_SUITE=noble ./install.sh vpn"
+			die_hint "$pkg is not offered by $AWG_PPA on $series" "pick a series it has: AWG_PPA_SUITE=noble ./install.sh vpn"
 		}
 		installed=$(_pkg_installed "$pkg")
 		_awg_check_floor "$pkg" "${want:-$candidate}"
@@ -218,11 +213,10 @@ vpn_awg_install() {
 				local offered
 				offered=$(apt-cache madison "$pkg" 2>/dev/null |
 					awk -F'|' '{gsub(/^ +| +$/, "", $2); print "    " $2}')
-				warn "$pkg $want is not available in $AWG_PPA."
-				warn "The PPA keeps only the latest build, so pins expire."
-				warn "Currently offered:"
+				warn "$pkg $want is not available in $AWG_PPA, it offers:"
 				printf '%s\n' "$offered" >&2
-				die "Unset the pin, or set it to one of the versions above."
+				hint "unset the pin, or set it to one of these"
+				exit 1
 			}
 			echo "  $pkg ${installed:-none} -> $want (pinned)"
 			stale=1
@@ -251,7 +245,7 @@ vpn_awg_install() {
 	done
 	# shellcheck disable=SC2086
 	apt-get install -y -qq $spec ||
-		die "apt-get install failed — rerun without -qq to see the reason"
+		die "cannot install $AWG_PACKAGES"
 
 	command -v awg >/dev/null 2>&1 || die "awg missing after install"
 	_awg_check_module_reload
@@ -268,15 +262,14 @@ _awg_check_module_reload() {
 	[ "$on_disk" != "$loaded" ] || return 0
 
 	if ip link show "$WG_IFACE" >/dev/null 2>&1; then
-		echo "  note: a newer kernel module is installed but $WG_IFACE is up," >&2
-		echo "  so the old one is still resident. Load it with:" >&2
-		echo "    sdx vpn stop awg && ./install.sh vpn && sdx vpn start awg" >&2
+		warn "$WG_IFACE still uses the previous amneziawg module"
+		hint "sdx vpn stop awg && ./install.sh vpn && sdx vpn start awg"
 		return 0
 	fi
 
 	echo "  reloading kernel module"
-	modprobe -r amneziawg 2>/dev/null && modprobe amneziawg 2>/dev/null ||
-		echo "  warning: could not reload amneziawg; reboot to pick it up" >&2
+	{ modprobe -r amneziawg && modprobe amneziawg; } 2>/dev/null ||
+		warn "cannot reload the amneziawg module, reboot to pick it up"
 }
 
 _awg_has_cps() {
@@ -305,8 +298,8 @@ vpn_awg_maintain() {
 	[ -n "$installed" ] && [ -n "$floor" ] || return 0
 	build=$(_awg_build "$installed")
 	[ -n "$build" ] && [ "$build" -lt "$floor" ] || return 0
-	warn "amneziawg-dkms $installed is older than the tested baseline ($floor);"
-	warn "upgrade it with: sdx vpn stop awg && install.sh vpn && sdx vpn start awg"
+	warn "amneziawg-dkms $installed is older than the tested baseline ($floor)"
+	hint "sdx vpn stop awg && install.sh vpn && sdx vpn start awg"
 }
 
 wg_bind awg

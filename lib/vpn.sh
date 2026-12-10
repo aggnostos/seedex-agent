@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 
-SVC_ACTIONS="start stop restart config export rotate add remove"
+SVC_ENTRIES="clients"
+SVC_ACTIONS="status start stop restart config export rotate add remove"
 
 VPN_MODULES_DIR="$(dirname "${BASH_SOURCE[0]}")/vpn"
 VPN_PROTOCOLS=""
@@ -22,8 +23,22 @@ _vpn_known() {
 _vpn_call() {
 	local proto="$1" action="$2"
 	shift 2
-	_vpn_known "$proto" || die "unknown protocol '$proto' — one of: $VPN_PROTOCOLS"
 	"vpn_${proto}_${action}" "$@"
+}
+
+_vpn_check_protocol() {
+	case "$1" in
+	-*) usage_error "unknown option '$1'" "$2" ;;
+	esac
+	_vpn_known "$1" || usage_error "unknown protocol '$1', one of: $VPN_PROTOCOLS" "$2"
+}
+
+# An action that takes one protocol, or none: <action> "$@".
+_vpn_one_protocol() {
+	local sig="sdx vpn $1 [<protocol>]"
+	shift
+	[ $# -eq 0 ] || _vpn_check_protocol "$1" "$sig"
+	[ $# -le 1 ] || usage_error "unexpected argument '$2'" "$sig"
 }
 
 _vpn_configured() {
@@ -42,9 +57,8 @@ _vpn_port_specs() {
 }
 
 _vpn_targets() {
-	if [ -n "${1:-}" ]; then
-		_vpn_known "$1" || die "unknown protocol '$1' — one of: $VPN_PROTOCOLS"
-		"vpn_${1}_configured" || die "$1 is not configured — add a client first: sdx vpn add $1 <name>"
+	if [ $# -gt 0 ]; then
+		"vpn_${1}_configured" || die_hint "$1 is not configured" "sdx vpn add $1 <name>"
 		echo "$1"
 		return
 	fi
@@ -120,7 +134,7 @@ svc_provision() {
 		echo "  $p"
 		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || echo "  none yet — add a client with: sdx vpn add <protocol> <name>  (protocols: $VPN_PROTOCOLS)"
+	[ "$n" -gt 0 ] || echo "  none"
 }
 
 svc_upgrade() {
@@ -136,27 +150,36 @@ svc_upgrade() {
 }
 
 svc_start() {
-	local p n=0
-	for p in $(_vpn_targets "${1:-}"); do
+	local p targets
+	_vpn_one_protocol start "$@"
+	need_root
+	targets=$(_vpn_targets "$@") || exit $?
+	for p in $targets; do
 		"vpn_${p}_start"
-		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || echo "no protocols configured — add a client with: sdx vpn add <protocol> <name>"
+	[ -n "$targets" ] || echo "vpn: not configured"
 }
 
 svc_stop() {
-	local p
-	for p in $(_vpn_targets "${1:-}"); do
+	local p targets
+	_vpn_one_protocol stop "$@"
+	need_root
+	targets=$(_vpn_targets "$@") || exit $?
+	for p in $targets; do
 		"vpn_${p}_stop"
 	done
+	[ -n "$targets" ] || echo "vpn: not configured"
 }
 
 svc_restart() {
-	local p
-	for p in $(_vpn_targets "${1:-}"); do
-		"vpn_${p}_stop" >/dev/null
-		"vpn_${p}_start"
+	local p targets
+	_vpn_one_protocol restart "$@"
+	need_root
+	targets=$(_vpn_targets "$@") || exit $?
+	for p in $targets; do
+		"vpn_${p}_restart"
 	done
+	[ -n "$targets" ] || echo "vpn: not configured"
 }
 
 svc_status() {
@@ -177,53 +200,71 @@ svc_status() {
 }
 
 svc_config() {
-	local p n=0
+	local p targets
+	_vpn_one_protocol config "$@"
+	targets=$(_vpn_targets "$@") || exit $?
 	section "Server:"
 	printf '  %s\n' "$(get_ip || echo unknown)"
-	for p in $(_vpn_targets "${1:-}"); do
+	for p in $targets; do
 		"vpn_${p}_config"
-		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || printf '  %s\n' "no protocols configured"
+	[ -n "$targets" ] || echo "no vpn protocols"
 }
 
 svc_add() {
-	local proto="${1:-}" name="${2:-}"
-	[ -n "$proto" ] || usage "sdx vpn add <protocol> [<name>]   (protocols: $VPN_PROTOCOLS)"
-	_vpn_call "$proto" add "$name"
+	local proto="${1:-}" sig="sdx vpn add <protocol> [<name>]"
+	[ -n "$proto" ] || usage_error "missing protocol" "$sig"
+	_vpn_check_protocol "$proto" "$sig"
+	[ $# -lt 2 ] || wg_check_name "$2" "$sig"
+	[ $# -le 2 ] || usage_error "unexpected argument '$3'" "$sig"
+	need_root
+	_vpn_call "$proto" add "${2:-}"
 }
 
 svc_remove() {
-	local proto="${1:-}"
-	[ -n "$proto" ] && [ $# -ge 2 ] || usage "sdx vpn remove <protocol> {<name> ... | --all}"
+	local proto="${1:-}" sig="sdx vpn remove <protocol> {<name> … | --all}" name
+	[ -n "$proto" ] || usage_error "missing protocol" "$sig"
+	_vpn_check_protocol "$proto" "$sig"
 	shift
+	[ $# -gt 0 ] || usage_error "missing client name" "$sig"
+	if [ "$1" = --all ]; then
+		[ $# -eq 1 ] || usage_error "unexpected argument '$2'" "$sig"
+	else
+		for name in "$@"; do
+			wg_check_name "$name" "$sig"
+		done
+	fi
+	need_root
 	_vpn_call "$proto" remove "$@"
 }
 
 svc_export() {
-	local proto="" dir="" p
-	local syntax="sdx vpn export [<protocol> [<name> ...]] [-o DIR | --output DIR]"
+	local proto="" dir="" p targets first=1
+	local sig="sdx vpn export [<protocol> [<name> …]] [-o <dir> | --output <dir>]"
 	local -a names=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-o | --output)
-			[ $# -ge 2 ] || usage "$syntax"
+			[ -n "${2:-}" ] || usage_error "missing directory" "$sig"
 			dir="${2%/}"
+			dir="${dir:-/}"
 			shift
 			;;
-		"" | -*) usage "$syntax" ;;
+		-*) usage_error "unknown option '$1'" "$sig" ;;
 		*)
 			if [ -z "$proto" ]; then
+				_vpn_check_protocol "$1" "$sig"
 				proto="$1"
 			else
+				wg_check_name "$1" "$sig"
 				names+=("$1")
 			fi
 			;;
 		esac
 		shift
 	done
-	local first=1
-	for p in $(_vpn_targets "$proto"); do
+	targets=$(_vpn_targets ${proto:+"$proto"}) || exit $?
+	for p in $targets; do
 		# A protocol without clients has nothing to export, and failing on
 		# it would hide the clients of the next one.
 		[ -n "$proto" ] || [ -n "$("vpn_${p}_clients")" ] || continue
@@ -231,7 +272,7 @@ svc_export() {
 		"vpn_${p}_export" "$dir" "${names[@]}"
 		first=0
 	done
-	[ "$first" = 0 ] || die "no clients — add one with: sdx vpn add <protocol> <name>"
+	[ "$first" = 0 ] || die_hint "no clients" "sdx vpn add <protocol> <name>"
 }
 
 vpn_ip_sync() {
@@ -244,22 +285,29 @@ vpn_ip_sync() {
 }
 
 svc_rotate() {
-	local p
-	for p in $(_vpn_targets "${1:-}"); do
+	local p targets
+	_vpn_one_protocol rotate "$@"
+	need_root
+	targets=$(_vpn_targets "$@") || exit $?
+	[ -n "$targets" ] || {
+		echo "no configured vpn protocols"
+		return
+	}
+	for p in $targets; do
 		"vpn_${p}_rotate"
 	done
 }
 
 svc_help() {
 	cat <<EOF
-start [<protocol>]	Start the service	Start every configured protocol, or one
-stop [<protocol>]	Stop the service	Stop every configured protocol, or one
-restart [<protocol>]	Restart the service	Restart every configured protocol, or one
-config [<protocol>]	Show connection credentials
-export [<protocol> [<name> ...]] [-o DIR | --output DIR]	Export client configs	Export client configs, all or one protocol or the named clients, to DIR
-rotate [<protocol>]	Regenerate credentials	Regenerate keys and params (breaks every client of the protocol)
-add <protocol> [<name>]	Add a client	Add a client; protocols: $VPN_PROTOCOLS
-remove <protocol> {<name> ... | --all}	Revoke clients
+start [<protocol>]	Start every configured protocol, or one
+stop [<protocol>]	Stop every configured protocol, or one
+restart [<protocol>]	Restart every configured protocol, or one
+config [<protocol>]	Show the server address, ports, public keys and clients
+add <protocol> [<name>]	Add a client; protocols: $VPN_PROTOCOLS
+remove <protocol> {<name> … | --all}	Revoke clients
+export [<protocol> [<name> …]] [-o <dir> | --output <dir>]	Print client configs, or write them to a directory
+rotate [<protocol>]	Issue new keys and parameters, revoking every client
 EOF
 }
 
@@ -268,15 +316,11 @@ svc_dispatch() {
 	shift
 
 	case "$action" in
-	start) svc_start "$@" ;;
-	stop) svc_stop "$@" ;;
-	restart) svc_restart "$@" ;;
-	status) svc_status ;;
-	config) svc_config "$@" ;;
-	export) svc_export "$@" ;;
-	rotate) svc_rotate "$@" ;;
-	add) svc_add "$@" ;;
-	remove) svc_remove "$@" ;;
-	*) die "unknown action: $action" ;;
+	status)
+		no_args "sdx vpn status" "$@"
+		svc_status
+		;;
+	start | stop | restart | config | add | remove | export | rotate) "svc_$action" "$@" ;;
+	*) return 127 ;;
 	esac
 }

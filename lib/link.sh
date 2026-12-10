@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 
-SVC_ACTIONS="start stop restart add remove rotate"
+SVC_ENTRIES="routers"
+SVC_ACTIONS="status start stop restart add remove rotate"
 
 LINK_DIR="/etc/seedex/link"
 LINK_ROUTERS="$LINK_DIR/routers"
@@ -55,7 +56,7 @@ _install_binary() {
 		if ! wget -q -O "$tmp/$name" "$RELEASES/v${SEEDEX_VERSION}/$name" ||
 			! wget -q -O "$tmp/checksums.txt" "$RELEASES/v${SEEDEX_VERSION}/checksums.txt"; then
 			rm -rf "$tmp"
-			die "cannot download seedex-link v${SEEDEX_VERSION} — check outbound access to github.com"
+			die_hint "cannot download seedex-link v${SEEDEX_VERSION}" "check outbound access to github.com"
 		fi
 		(cd "$tmp" && grep " $name\$" checksums.txt | sha256sum -c --status) || {
 			rm -rf "$tmp"
@@ -109,7 +110,7 @@ EOU
 # fail at every boot: start, stop and restart leave it alone.
 _link_absent() {
 	[ ! -x "$BINARY" ] || return 1
-	echo "not installed — install it with: $LINK_INSTALL_HINT"
+	echo "link: not configured"
 }
 
 _ensure_service() {
@@ -127,9 +128,9 @@ _routers() {
 
 _check_name() {
 	case "$1" in
-	"" | *[!A-Za-z0-9._-]* | -*)
-		die "invalid router name '$1' — use letters, digits, dot, dash or underscore"
-		;;
+	"") usage_error "missing router name" "$2" ;;
+	-*) usage_error "unknown option '$1'" "$2" ;;
+	*[!A-Za-z0-9._-]*) usage_error "invalid router name '$1': letters, digits, dot, dash and underscore only" "$2" ;;
 	esac
 }
 
@@ -153,9 +154,6 @@ svc_provision() {
 	echo "[4/4] Configuring firewall..."
 	firewall_allow "${LINK_PORT}/tcp:seedex-link"
 	echo "  Firewall configured"
-
-	echo
-	[ -n "$(_routers)" ] || echo "No routers yet — pair one with: sdx link add <router>"
 }
 
 svc_upgrade() {
@@ -169,36 +167,41 @@ svc_upgrade() {
 	echo "seedex-link restarted on v$(_binary_version)"
 }
 
+_systemctl() {
+	systemctl "$1" "$SERVICE" 2>/dev/null ||
+		die_hint "cannot $1 $SERVICE" "sdx link logs"
+}
+
 svc_start() {
 	need_root
 	! _link_absent || return 0
 	_ensure_service
 	if systemctl is-active --quiet "$SERVICE"; then
-		echo "Already running"
-		return
+		echo "link: already running"
+	else
+		_systemctl start
+		echo "link: started"
 	fi
-	systemctl start "$SERVICE"
-	echo "Started"
 }
 
 svc_stop() {
 	need_root
 	! _link_absent || return 0
 	_ensure_service
-	if ! systemctl is-active --quiet "$SERVICE"; then
-		echo "Not running"
-		return
+	if systemctl is-active --quiet "$SERVICE"; then
+		_systemctl stop
+		echo "link: stopped"
+	else
+		echo "link: already stopped"
 	fi
-	systemctl stop "$SERVICE"
-	echo "Stopped"
 }
 
 svc_restart() {
 	need_root
 	! _link_absent || return 0
 	_ensure_service
-	systemctl restart "$SERVICE"
-	echo "Restarted"
+	_systemctl restart
+	echo "link: restarted"
 }
 
 svc_status() {
@@ -209,24 +212,24 @@ svc_status() {
 	if [ -f "$LINK_CERT" ]; then
 		field "Fingerprint:" "$(_fingerprint)"
 	else
-		field "Certificate:" "missing — run: $LINK_INSTALL_HINT"
+		field "Certificate:" "missing"
 	fi
 	for r in $(_routers); do
 		[ "$n" -gt 0 ] || echo "  Routers:"
 		printf '    %s\n' "$r"
 		n=$((n + 1))
 	done
-	[ "$n" -gt 0 ] || field "Routers:" "none — pair one with: sdx link add <router>"
+	[ "$n" -gt 0 ] || field "Routers:" "none"
 }
 
 svc_add() {
+	local router="${1:-}" token sig="sdx link add <router>"
+	_check_name "$router" "$sig"
+	shift
+	no_args "$sig" "$@"
 	need_root
-	local router="${1:-}" token
-	[ -n "$router" ] || usage "sdx link add <router>"
-	_check_name "$router"
-	[ -f "$LINK_CERT" ] || die "not provisioned — run: $LINK_INSTALL_HINT"
-	[ ! -f "$LINK_ROUTERS/$router.token" ] || die "router '$router' is already paired
-revoke it first with: sdx link remove $router"
+	[ -f "$LINK_CERT" ] || die_hint "link is not configured" "$LINK_INSTALL_HINT"
+	[ ! -f "$LINK_ROUTERS/$router.token" ] || die_hint "router '$router' already exists" "sdx link remove $router"
 
 	local url fp
 	url="https://$(need_ip):${LINK_PORT}" || exit 1
@@ -237,7 +240,7 @@ revoke it first with: sdx link remove $router"
 	chmod 600 "$LINK_ROUTERS/$router.token"
 
 	fp=$(_fingerprint)
-	echo "Router '$router' paired."
+	echo "added router '$router'"
 	echo
 	printf '%-13s %s\n' "URL:" "$url"
 	printf '%-13s %s\n' "Token:" "$token"
@@ -245,35 +248,37 @@ revoke it first with: sdx link remove $router"
 	echo
 	echo "On the router, run:"
 	echo
-	echo "  sdx link add $(server_name) $url $token $fp"
+	# The box keeps the name as a UCI section, which takes no dashes.
+	echo "  sdx link add $(server_name | tr - _) $url $token $fp"
 	echo
 	echo "The token is shown once; pair again to get a new one."
 }
 
 svc_remove() {
-	need_root
-	local router
-	[ $# -gt 0 ] || usage "sdx link remove <router> ..."
+	local router sig="sdx link remove <router> …"
+	[ $# -gt 0 ] || usage_error "missing router name" "$sig"
 	for router in "$@"; do
-		[ -n "$router" ] || usage "sdx link remove <router> ..."
-		_check_name "$router"
-		[ -f "$LINK_ROUTERS/$router.token" ] || die "router '$router' is not paired"
+		_check_name "$router" "$sig"
+	done
+	need_root
+	for router in "$@"; do
+		[ -f "$LINK_ROUTERS/$router.token" ] || die "router '$router' not found"
 	done
 	for router in "$@"; do
-		rm -f "$LINK_ROUTERS/$router.token"
-		echo "Router '$router' unpaired"
+		rm -f "${LINK_ROUTERS:?}/${router:?}.token"
+		echo "removed router '$router'"
 	done
 }
 
 svc_rotate() {
+	no_args "sdx link rotate" "$@"
 	need_root
-	rm -f "$LINK_CERT" "$LINK_KEY"
-	_gen_cert
-	if systemctl is-active --quiet "$SERVICE"; then
-		systemctl restart "$SERVICE"
-	fi
-	echo "Certificate rotated: $(_fingerprint)"
-	echo "Every paired router must be paired again with the new fingerprint."
+	need_cmd openssl
+	[ -f "$LINK_CERT" ] || die_hint "link is not configured" "$LINK_INSTALL_HINT"
+	rm -f "${LINK_CERT:?}" "${LINK_KEY:?}"
+	_gen_cert >/dev/null
+	! systemctl is-active --quiet "$SERVICE" || _systemctl restart
+	echo "rotated link certificate ($(_fingerprint))"
 }
 
 svc_help() {
@@ -281,9 +286,9 @@ svc_help() {
 start	Start the service
 stop	Stop the service
 restart	Restart the service
-add <router>	Pair a router
-remove <router> ...	Unpair routers
-rotate	Regenerate the certificate	Regenerate the API certificate (every router must pair again)
+add <router>	Pair a router: prints the command to run on it
+remove <router> …	Unpair routers
+rotate	Issue a new certificate: every router must pair again
 EOF
 }
 
@@ -292,13 +297,11 @@ svc_dispatch() {
 	shift
 
 	case "$action" in
-	start) svc_start ;;
-	stop) svc_stop ;;
-	restart) svc_restart ;;
-	status) svc_status ;;
-	add) svc_add "$@" ;;
-	remove) svc_remove "$@" ;;
-	rotate) svc_rotate ;;
+	start | stop | restart | status)
+		no_args "sdx link $action" "$@"
+		"svc_$action"
+		;;
+	add | remove | rotate) "svc_$action" "$@" ;;
 	*) return 127 ;;
 	esac
 }

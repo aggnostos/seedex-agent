@@ -7,17 +7,57 @@ SEEDEX_VERSION="$(cat "${SEEDEX_LIB:-/usr/local/lib/seedex}/version" 2>/dev/null
 readonly SEEDEX_VERSION
 
 die() {
-	printf '%s: %s\n' "${0##*/}" "$*" >&2
+	printf 'sdx: %s\n' "$*" >&2
 	exit 1
 }
 
 warn() {
-	printf '%s: %s\n' "${0##*/}" "$*" >&2
+	printf 'sdx: %s\n' "$*" >&2
 }
 
-usage() {
-	printf 'usage: %s\n' "$*" >&2
+hint() {
+	printf 'hint: %s\n' "$*" >&2
+}
+
+die_hint() {
+	warn "$1"
+	hint "$2"
+	exit 1
+}
+
+# An invalid invocation: what is wrong with it, the form that applies and
+# where the help is.
+usage_error() {
+	local topic="${2#sdx }"
+	topic="${topic%% *}"
+	case "$topic" in
+	vpn | proxy | link) topic=" $topic" ;;
+	*) topic="" ;;
+	esac
+	printf "sdx: %s\nusage: %s\nsee 'sdx%s help'\n" "$1" "$2" "$topic" >&2
 	exit 2
+}
+
+# Refuses arguments after a command that takes none: <signature> "$@".
+no_args() {
+	[ $# -eq 1 ] || usage_error "unexpected argument '$2'" "$1"
+}
+
+# Lines of "signature<tab>description" in two columns. An awk that counts
+# bytes would take the ellipsis for three characters.
+help_rows() {
+	awk -F'\t' '{
+		sig = $1
+		plain = sig
+		gsub(/…/, ".", plain)
+		pad = 30 - length(plain)
+		if (pad < 0) {
+			print "  " sig
+			sig = ""
+			pad = 30
+		}
+		printf "  %s%s  %s\n", sig, substr("                              ", 1, pad), $2
+	}'
 }
 
 need_root() {
@@ -123,7 +163,7 @@ get_ip() {
 }
 
 need_ip() {
-	get_ip || die "cannot tell this server's public IPv4 address — set it with SEEDEX_SERVER_IP=<address>"
+	get_ip || die_hint "cannot tell the public IPv4 address of this server" "set SEEDEX_SERVER_IP=<address>"
 }
 
 server_name() {
@@ -187,7 +227,8 @@ firewall_apply() {
 	firewall_rules "$@"
 	ufw status | grep -q '^Status: active' && return 0
 	if [ -z "$(ssh_ports)" ]; then
-		warn "cannot tell which port sshd listens on, ufw stays disabled — allow SSH and run 'ufw enable' yourself"
+		warn "cannot tell which port sshd listens on, ufw stays disabled"
+		hint "allow SSH, then run 'ufw enable'"
 		return 0
 	fi
 	ufw --force enable >/dev/null

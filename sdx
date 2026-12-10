@@ -5,7 +5,7 @@ set -euo pipefail
 SEEDEX_LIB="${SEEDEX_LIB:-/usr/local/lib/seedex}"
 # shellcheck source=lib/common.sh
 . "$SEEDEX_LIB/common.sh" 2>/dev/null || {
-	printf '%s: cannot load %s/common.sh — run install.sh\n' "${0##*/}" "$SEEDEX_LIB" >&2
+	printf 'sdx: cannot load %s/common.sh\nhint: run install.sh\n' "$SEEDEX_LIB" >&2
 	exit 1
 }
 
@@ -13,7 +13,7 @@ SEEDEX_SERVICES="vpn proxy link"
 
 _lib() {
 	local path="$SEEDEX_LIB/${1}.sh"
-	[ -f "$path" ] || die "missing service library: $path (run install.sh)"
+	[ -f "$path" ] || die_hint "missing service library: $path" "run install.sh"
 	echo "$path"
 }
 
@@ -22,8 +22,7 @@ _svc() {
 	shift
 	# shellcheck disable=SC1090  # path resolved at runtime
 	(
-		# Bash drops -e inside $(...), where _fan_out runs a service; set
-		# here, it stops the service at its first failure there too.
+		# Set here, since a caller may have dropped -e.
 		set -e
 		. "$(_lib "$svc")"
 		svc_dispatch "$@"
@@ -34,7 +33,15 @@ _svc_help() {
 	# shellcheck disable=SC1090
 	(
 		. "$(_lib "$1")"
-		svc_help
+		echo "usage: sdx $1 [<action> [<args> …]]"
+		echo
+		echo "Entries: $SVC_ENTRIES. Changes take effect immediately."
+		echo
+		{
+			printf "status\tShow %s status (also 'sdx %s' without arguments)\n" "$(_svc_label "$1")" "$1"
+			svc_help
+			printf '{help|-h|--help}\tShow this help\n'
+		} | help_rows
 	)
 }
 
@@ -71,66 +78,66 @@ cmd_status() {
 	return "$status"
 }
 
-_fan_out() {
-	local action="$1"
-	shift
-	local svc out rc ran=0 status=0
-
+cmd_control() {
+	local action="$1" svc rc status=0
+	need_root
 	for svc in $SEEDEX_SERVICES; do
-		_svc_has "$svc" "$action" || continue
-		ran=1
-		printf '%s:\n' "$(_svc_label "$svc")"
-		# Outside a condition, so that the -e of the service still holds.
 		set +e
-		out=$(_svc "$svc" "$action" "$@" 2>&1)
+		_svc "$svc" "$action"
 		rc=$?
 		set -e
 		[ "$rc" = 0 ] || status=1
-		if [ -n "$out" ]; then
-			printf '%s\n' "$out" | indent
-		fi
 	done
-
-	[ "$ran" = 1 ] || {
-		printf 'unknown action: %s\n\n' "$action" >&2
-		cmd_help >&2
-		exit 2
-	}
 	return "$status"
 }
 
-_no_svc() {
-	[ -z "$SVC" ] || die "'$1' is not a per-service command — drop the '$SVC'"
+cmd_service() {
+	local svc="$1" action="${2:-status}"
+	shift
+	[ $# -eq 0 ] || shift
+	case "$action" in
+	help | -h | --help)
+		no_args "sdx $svc help" "$@"
+		_svc_help "$svc"
+		return
+		;;
+	esac
+	_svc_has "$svc" "$action" ||
+		usage_error "unknown action '$action'" "sdx $svc <action> [<args> …]"
+	_svc "$svc" "$action" "$@"
 }
 
 cmd_firewall() {
-	need_root
-
-	case "${1:-status}" in
-	setup)
-		# shellcheck disable=SC2046,SC1090
-		firewall_apply $(
-			. "$(_lib vpn)"
-			_vpn_port_specs
-		) $(
-			. "$(_lib proxy)"
-			_proto_port_specs
-		) $(
-			. "$(_lib link)"
-			echo "${LINK_PORT}/tcp:seedex-link"
-		)
-		echo "Firewall configured"
-		ufw status numbered
-		;;
-	status) ufw status verbose ;;
-	*) usage "sdx firewall {setup|status}" ;;
+	local action="${1:-status}" sig="sdx firewall [setup|status]"
+	[ $# -eq 0 ] || shift
+	case "$action" in
+	setup | status) no_args "$sig" "$@" ;;
+	*) usage_error "unknown action '$action'" "$sig" ;;
 	esac
+	need_root
+	[ "$action" = setup ] || {
+		ufw status verbose
+		return
+	}
+	# shellcheck disable=SC2046,SC1090
+	firewall_apply $(
+		. "$(_lib vpn)"
+		_vpn_port_specs
+	) $(
+		. "$(_lib proxy)"
+		_proto_port_specs
+	) $(
+		. "$(_lib link)"
+		echo "${LINK_PORT}/tcp:seedex-link"
+	)
+	echo "configured firewall"
+	ufw status numbered
 }
 
 cmd_ip_sync() {
-	need_root
-	[ $# -eq 0 ] || usage "sdx ip-sync"
 	local ip n
+	no_args "sdx ip-sync" "$@"
+	need_root
 	ip=$(need_ip) || exit 1
 	# shellcheck disable=SC1090
 	n=$(
@@ -139,108 +146,66 @@ cmd_ip_sync() {
 		vpn_ip_sync "$ip"
 	)
 	if [ "$n" = 0 ]; then
-		echo "VPN client configs already point at $ip"
+		echo "vpn client configs already use $ip"
 	else
-		echo "Pointed $n VPN client configs at $ip"
+		echo "updated vpn client configs ($n, endpoint $ip)"
 	fi
 }
 
 cmd_help() {
-	local protocols
-	# shellcheck disable=SC1090
-	protocols=$(
-		. "$(_lib proxy)"
-		echo "$PROXY_PROTOCOLS"
-	)
-	echo "Usage: sdx [<service>]                      Status of the server, or of one service"
-	echo "       sdx <service> <action> [options]     service: vpn, proxy, link"
-	echo "       sdx <action> [options]               every service that has the action, except remove"
+	cat <<'EOF'
+usage: sdx [<service>]
+       sdx <service> <action> [<args> …]
+       sdx <global> [<args> …]
+
+Services: vpn, proxy, link. See 'sdx <service> help' for service actions.
+
+Global commands:
+EOF
+	help_rows <<'EOF'
+status	Show the status of the server (also 'sdx' without arguments)
+start	Start every configured service
+stop	Stop every service
+restart	Restart every configured service
+firewall [setup|status]	Configure the firewall, or show it
+ip-sync	Point vpn client configs at the current server address
+{version|--version|-V}	Show the version
+{help|-h|--help}	Show this help
+EOF
 	echo
-	section "Service:"
-	echo "  start | stop | restart        Control the service"
-	echo "  config                        Show connection credentials"
-	echo "  rotate [protocol]             Regenerate credentials of one protocol or all"
-	echo "  export [...] [-o DIR|--link]  Export client configs to DIR; proxy --link prints share links,"
-	echo "                                --base64 encodes them as a subscription"
-	echo
-	section "Entries (clients in vpn, protocols in proxy, routers in link):"
-	echo "  add <protocol> [<name>]       vpn: add a client (awg, wg)"
-	echo "  add <protocol> <port>         proxy: add a protocol on a port and open it"
-	echo "                                  $protocols"
-	echo "  add <router>                  link: issue a token for a router and print its command"
-	echo "  remove <protocol> {<name> ... | --all}"
-	echo "                                vpn: revoke clients"
-	echo "  remove <protocol> ...         proxy: remove protocols and close their ports"
-	echo "  remove <router> ...           link: unpair routers"
-	echo "  export [<protocol> [<name> ...]] [-o DIR | --output DIR]"
-	echo "                                vpn: export client configs"
-	echo "  Use a service name with remove: sdx {vpn|proxy|link} remove ..."
-	echo
-	section "Server:"
-	echo "  firewall setup|status         Configure or show the firewall"
-	echo "  ip-sync                       Point VPN client configs at the current server IP"
-	echo "  version                       Print the agent version"
-	echo "  help                          This text"
-	echo
-	echo "Provisioning is install.sh — re-run it to reconfigure."
+	echo "install.sh sets the server up; run it again to update."
 }
 
-cmd_svc_help() {
-	echo "Usage: sdx $1 <action> [options]"
-	echo
-	_svc_help "$1" | awk -F'\t' '{ printf "  %-29s %s\n", $1, ($3 != "" ? $3 : $2) }'
-}
+COMMAND="${1:-status}"
+[ $# -eq 0 ] || shift
 
-SVC=""
-case "${1:-}" in
+case "$COMMAND" in
 vpn | proxy | link)
-	SVC="$1"
-	shift
+	cmd_service "$COMMAND" "$@"
 	;;
-esac
-
-case "${1:-}" in
+status)
+	no_args "sdx status" "$@"
+	cmd_status
+	;;
+start | stop | restart)
+	no_args "sdx $COMMAND" "$@"
+	cmd_control "$COMMAND"
+	;;
 firewall)
-	_no_svc firewall
-	shift
 	cmd_firewall "$@"
 	;;
 ip-sync)
-	_no_svc ip-sync
-	shift
 	cmd_ip_sync "$@"
 	;;
 version | --version | -V)
-	_no_svc version
-	printf '%s %s\n' "${0##*/}" "$SEEDEX_VERSION"
+	no_args "sdx version" "$@"
+	echo "sdx $SEEDEX_VERSION"
 	;;
 help | -h | --help)
-	if [ -n "$SVC" ]; then
-		cmd_svc_help "$SVC"
-	else
-		cmd_help
-	fi
-	;;
-"")
-	if [ -n "$SVC" ]; then
-		_svc "$SVC" status
-	else
-		cmd_status
-	fi
+	no_args "sdx help" "$@"
+	cmd_help
 	;;
 *)
-	ACTION="$1"
-	shift
-	if [ -n "$SVC" ]; then
-		_svc_has "$SVC" "$ACTION" || {
-			printf '%s has no action %s\n\n' "$SVC" "$ACTION" >&2
-			cmd_svc_help "$SVC" >&2
-			exit 2
-		}
-		_svc "$SVC" "$ACTION" "$@"
-	else
-		[ "$ACTION" != remove ] || usage "sdx {vpn|proxy|link} remove ..."
-		_fan_out "$ACTION" "$@"
-	fi
+	usage_error "unknown action '$COMMAND'" "sdx <service> <action> [<args> …]"
 	;;
 esac

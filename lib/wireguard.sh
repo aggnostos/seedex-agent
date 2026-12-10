@@ -8,7 +8,7 @@ WG_LOG_DIR="/var/log/seedex-vpn"
 
 wg_bind() {
 	local proto="$1" action
-	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate config status start stop upgrade; do
+	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate config status start stop restart upgrade; do
 		eval "vpn_${proto}_${action}() { wg_${action} $proto \"\$@\"; }"
 	done
 }
@@ -76,14 +76,10 @@ _wg_render_config() {
 wg_genconfig() {
 	wg_profile "$1"
 	need_root
-	command -v "$WG_TOOL" >/dev/null 2>&1 || die "$WG_TOOL not found — run: install.sh vpn"
-	! _wg_foreign || die "$WG_CONFIG exists and was not created by seedex — move it away or pick another interface"
-	if [ -f "$WG_CONFIG" ]; then
-		echo "$WG_TITLE is configured already — 'sdx vpn rotate $WG_PROTO' regenerates it"
-		return
-	fi
+	command -v "$WG_TOOL" >/dev/null 2>&1 || die_hint "$WG_TOOL not found" "install.sh vpn"
+	! _wg_foreign || die_hint "$WG_CONFIG was not created by seedex" "move it away"
+	[ ! -f "$WG_CONFIG" ] || return 0
 
-	echo "Generating $WG_TITLE server config"
 	mkdir -p "$WG_DIR" "$WG_CONF_DIR"
 	chmod 700 "$WG_DIR" "$WG_CONF_DIR"
 
@@ -95,17 +91,12 @@ wg_genconfig() {
 	_wg_render_config "$priv"
 	echo 0 >"$WG_DIR/.next_client"
 	echo "$pub" >"$WG_DIR/.server_pubkey"
-
-	echo
-	section "$WG_TITLE (${WG_PORT}/udp):"
-	field "Public Key:" "$pub"
-	field "Network:" "${WG_NET}.0/24, ${WG_NET6}::/64"
-	_wg_hook params_print
+	echo "configured $WG_PROTO (port $WG_PORT/udp)"
 }
 
 _wg_enable_service() {
 	systemctl cat "$WG_QUICK@.service" >/dev/null 2>&1 ||
-		die "$WG_QUICK@.service not found — the $WG_TITLE tools are not installed properly, run: install.sh vpn"
+		die_hint "$WG_QUICK@.service not found" "install.sh vpn"
 	systemctl enable "$WG_SERVICE" >/dev/null 2>&1
 }
 
@@ -113,7 +104,7 @@ _wg_migrate_layout() {
 	local old="$WG_DIR/$WG_IFACE.conf" unit="/etc/systemd/system/$WG_NAME.service" was_running=0
 	[ -f "$old" ] || [ -f "$unit" ] || return 0
 	systemctl cat "$WG_QUICK@.service" >/dev/null 2>&1 ||
-		die "$WG_QUICK@.service not found — the $WG_TITLE tools are not installed properly, run: install.sh vpn"
+		die_hint "$WG_QUICK@.service not found" "install.sh vpn"
 	if [ -f "$unit" ]; then
 		systemctl is-active --quiet "$WG_NAME" 2>/dev/null && was_running=1
 		systemctl disable --now "$WG_NAME" >/dev/null 2>&1 || true
@@ -124,7 +115,7 @@ _wg_migrate_layout() {
 	if [ -f "$old" ]; then
 		if [ -f "$WG_CONFIG" ]; then
 			backup_file "$WG_CONFIG"
-			echo "  $WG_CONFIG was not the seedex server config — backed up and replaced"
+			echo "  $WG_CONFIG was not the seedex server config, backed up and replaced"
 		fi
 		mkdir -p "$WG_CONF_DIR"
 		chmod 700 "$WG_CONF_DIR"
@@ -151,12 +142,11 @@ wg_provision() {
 wg_start() {
 	wg_profile "$1"
 	need_root
-	wg_configured "$WG_PROTO" || die "$WG_PROTO is not configured — add a client first: sdx vpn add $WG_PROTO <name>"
 	if systemctl is-active --quiet "$WG_SERVICE"; then
 		echo "$WG_PROTO: already running"
 		return
 	fi
-	systemctl start "$WG_SERVICE"
+	_wg_systemctl start
 	log_event "$WG_LOG" "Started $WG_IFACE"
 	echo "$WG_PROTO: started"
 }
@@ -165,12 +155,33 @@ wg_stop() {
 	wg_profile "$1"
 	need_root
 	if ! systemctl is-active --quiet "$WG_SERVICE" 2>/dev/null; then
-		echo "$WG_PROTO: not running"
+		echo "$WG_PROTO: already stopped"
 		return
 	fi
-	systemctl stop "$WG_SERVICE"
+	_wg_systemctl stop
 	log_event "$WG_LOG" "Stopped $WG_IFACE"
 	echo "$WG_PROTO: stopped"
+}
+
+wg_restart() {
+	wg_profile "$1"
+	need_root
+	_wg_systemctl restart
+	log_event "$WG_LOG" "Restarted $WG_IFACE"
+	echo "$WG_PROTO: restarted"
+}
+
+_wg_systemctl() {
+	systemctl "$1" "$WG_SERVICE" 2>/dev/null ||
+		die_hint "cannot $1 $WG_SERVICE" "journalctl -u $WG_SERVICE"
+}
+
+wg_check_name() {
+	case "$1" in
+	"") usage_error "missing client name" "$2" ;;
+	-*) usage_error "unknown option '$1'" "$2" ;;
+	*[!A-Za-z0-9._-]*) usage_error "invalid client name '$1': letters, digits, dot, dash and underscore only" "$2" ;;
+	esac
 }
 
 wg_upgrade() {
@@ -237,10 +248,6 @@ wg_add() {
 	need_root
 	_wg_lock
 	local name="${2:-}"
-	case "$name" in
-	"") ;;
-	*[!A-Za-z0-9._-]* | -*) die "invalid client name '$name' — use letters, digits, dot, dash or underscore" ;;
-	esac
 	[ -f "$WG_CONFIG" ] || wg_provision "$WG_PROTO"
 
 	local next
@@ -255,7 +262,7 @@ wg_add() {
 			name="$WG_PROTO-$next"
 		done
 	}
-	[ ! -f "$WG_CLIENTS/$name.conf" ] || die "client '$name' already exists"
+	[ ! -f "$WG_CLIENTS/$name.conf" ] || die "$WG_PROTO client '$name' already exists"
 	_wg_load_params
 
 	local host
@@ -336,19 +343,9 @@ wg_remove() {
 	need_root
 	_wg_lock
 	shift
-	local syntax="sdx vpn remove $WG_PROTO {<name> ... | --all}"
 	local all=0 name
-	[ $# -gt 0 ] || usage "$syntax"
-	if [ $# -eq 1 ] && [ "$1" = --all ]; then
-		all=1
-	else
-		for name in "$@"; do
-			case "$name" in
-			"" | -*) usage "$syntax" ;;
-			esac
-		done
-	fi
-	[ -f "$WG_CONFIG" ] || die "$WG_PROTO is not configured"
+	[ "$1" != --all ] || all=1
+	[ -f "$WG_CONFIG" ] || die_hint "$WG_PROTO is not configured" "sdx vpn add $WG_PROTO <name>"
 
 	local -a targets=()
 	local f
@@ -357,10 +354,13 @@ wg_remove() {
 			[ -f "$f" ] || continue
 			targets+=("$(basename "$f" .conf)")
 		done
-		[ "${#targets[@]}" -gt 0 ] || die "no clients to remove"
+		[ "${#targets[@]}" -gt 0 ] || {
+			echo "no $WG_PROTO clients"
+			return
+		}
 	else
 		for name in "$@"; do
-			[ -f "$WG_CLIENTS/$name.conf" ] || die "client '$name' not found"
+			[ -f "$WG_CLIENTS/$name.conf" ] || die "$WG_PROTO client '$name' not found"
 		done
 		targets=("$@")
 	fi
@@ -402,7 +402,7 @@ wg_export() {
 		clients=("$@")
 	else
 		mapfile -t clients < <(wg_clients "$WG_PROTO")
-		[ "${#clients[@]}" -gt 0 ] || die "$WG_PROTO has no clients — run: sdx vpn add $WG_PROTO <name>"
+		[ "${#clients[@]}" -gt 0 ] || die_hint "no clients" "sdx vpn add $WG_PROTO <name>"
 	fi
 	for c in "${clients[@]}"; do
 		if [ -n "$dir" ]; then
@@ -449,8 +449,7 @@ wg_rotate() {
 	rm -f "$WG_CONFIG" "$WG_DIR/.next_client" "$WG_DIR/.server_pubkey"
 	rm -rf "$WG_CLIENTS"
 	_wg_hook params_reset
-	wg_genconfig "$WG_PROTO"
-	[ "$was_running" = 0 ] || wg_start "$WG_PROTO"
-	echo
-	echo "$WG_PROTO rotated — every client must be added again: sdx vpn add $WG_PROTO <name>"
+	wg_genconfig "$WG_PROTO" >/dev/null
+	[ "$was_running" = 0 ] || wg_start "$WG_PROTO" >/dev/null
+	echo "rotated $WG_PROTO credentials"
 }
