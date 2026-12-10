@@ -108,14 +108,17 @@ example, `sdx vpn export wg phone laptop -o ./configs` exports two WireGuard
 client configs.
 
 ```text
-sdx vpn export [<protocol> [<name> ...]] [-o DIR | --output DIR]
-sdx vpn remove <protocol> {<name> ... | --all}
+sdx vpn export [<protocol> [<name> ...]] [-o <dir> | --output <dir>]
+sdx vpn remove <protocol> {<name> ... | --all [--yes]}
 sdx proxy remove <protocol> ...
 sdx link remove <router> ...
 ```
 
-Always specify a service for `remove`. Use `--all` on its own after the VPN
-protocol, not alongside client names.
+Use `--all` on its own after the VPN protocol, not alongside client names. It
+asks for confirmation, as `rotate` does; `--yes` skips the prompt.
+
+`sdx logs` shows the log of every service, `sdx vpn logs` of one. Add `-f` to
+follow it.
 
 - [Getting started](https://docs.seedex.net/getting-started) walks you through the full setup, router included.
 - [seedex-agent user guide](https://docs.seedex.net/user-guide/seedex-agent) describes every `sdx` command on the server.
