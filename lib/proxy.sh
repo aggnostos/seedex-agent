@@ -67,8 +67,8 @@ _install_packages() {
 
 	local want got
 	eval "want=\${SING_BOX_SHA256_${arch_name}:-}"
-	[ -n "$want" ] || die "no pinned SHA256 for sing-box ${SING_BOX_VERSION} (${arch_name})
-refusing to install an unverified binary; set SING_BOX_SHA256_${arch_name} in lib/proxy.sh"
+	[ -n "$want" ] || die_hint "no pinned SHA256 for sing-box ${SING_BOX_VERSION} (${arch_name})" \
+		"set SING_BOX_SHA256_${arch_name} in lib/proxy.sh"
 
 	echo "Downloading sing-box v${SING_BOX_VERSION} (${arch_name})..."
 	wget -q "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-${arch_name}.tar.gz" -O /tmp/sing-box.tar.gz || {
@@ -79,9 +79,7 @@ refusing to install an unverified binary; set SING_BOX_SHA256_${arch_name} in li
 	got=$(sha256sum /tmp/sing-box.tar.gz | awk '{print $1}')
 	if [ "$got" != "$want" ]; then
 		rm -f /tmp/sing-box.tar.gz
-		die "sing-box tarball does not match the pinned checksum
-  expected $want
-  got      $got"
+		die "sing-box tarball does not match the pinned checksum: expected $want, got $got"
 	fi
 
 	tar xzf /tmp/sing-box.tar.gz -C /tmp

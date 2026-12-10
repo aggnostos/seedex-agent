@@ -178,7 +178,7 @@ svc_upgrade() {
 	_install_binary
 	systemctl is-active --quiet "$SERVICE" || return 0
 	systemctl restart "$SERVICE"
-	echo "seedex-link restarted on v$(_binary_version)"
+	echo "restarted seedex-link (v$(_binary_version))"
 }
 
 _systemctl() {
