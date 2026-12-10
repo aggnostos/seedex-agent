@@ -166,7 +166,16 @@ func validate(args []string) error {
 	if len(args) > 8 {
 		return errors.New("too many arguments")
 	}
-	for _, a := range args {
+	confirmed := len(args) > 2 && (args[0] == "vpn" || args[0] == "proxy") &&
+		args[1] == "rotate" && args[2] == "--yes"
+	if confirmed && len(args) > 4 {
+		return errors.New("too many arguments")
+	}
+	for i, a := range args {
+		// The router asked its user to confirm, in this place only.
+		if confirmed && i == 2 {
+			continue
+		}
 		if !argPattern.MatchString(a) {
 			return fmt.Errorf("invalid argument %q", a)
 		}

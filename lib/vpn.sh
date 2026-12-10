@@ -222,20 +222,39 @@ svc_add() {
 }
 
 svc_remove() {
-	local proto="${1:-}" sig="sdx vpn remove <protocol> {<name> … | --all}" name
+	local proto="${1:-}" sig="sdx vpn remove <protocol> {<name> … | --all [--yes]}" arg all=0 yes=0
 	[ -n "$proto" ] || usage_error "missing protocol" "$sig"
 	_vpn_check_protocol "$proto" "$sig"
 	shift
-	[ $# -gt 0 ] || usage_error "missing client name" "$sig"
-	if [ "$1" = --all ]; then
-		[ $# -eq 1 ] || usage_error "unexpected argument '$2'" "$sig"
+	for arg in "$@"; do
+		[ "$arg" != --all ] || all=1
+	done
+	if [ "$all" = 1 ]; then
+		for arg in "$@"; do
+			case "$arg" in
+			--all) ;;
+			--yes | -y) yes=1 ;;
+			*) usage_error "unexpected argument '$arg'" "$sig" ;;
+			esac
+		done
 	else
-		for name in "$@"; do
-			wg_check_name "$name" "$sig"
+		[ $# -gt 0 ] || usage_error "missing client name" "$sig"
+		for arg in "$@"; do
+			wg_check_name "$arg" "$sig"
 		done
 	fi
 	need_root
-	_vpn_call "$proto" remove "$@"
+	"vpn_${proto}_configured" || die_hint "$proto is not configured" "sdx vpn add $proto <name>"
+	[ "$all" = 1 ] || {
+		_vpn_call "$proto" remove "$@"
+		return
+	}
+	[ -n "$("vpn_${proto}_clients")" ] || {
+		echo "no $proto clients"
+		return
+	}
+	[ "$yes" = 1 ] || confirm "$sig" "revoke all $proto clients?"
+	_vpn_call "$proto" remove --all
 }
 
 svc_export() {
@@ -285,14 +304,29 @@ vpn_ip_sync() {
 }
 
 svc_rotate() {
-	local p targets
-	_vpn_one_protocol rotate "$@"
+	local p targets arg yes=0 sig="sdx vpn rotate [--yes] [<protocol>]"
+	local -a protocols=()
+	for arg in "$@"; do
+		case "$arg" in
+		--yes | -y) yes=1 ;;
+		*)
+			_vpn_check_protocol "$arg" "$sig"
+			[ "${#protocols[@]}" -eq 0 ] || usage_error "unexpected argument '$arg'" "$sig"
+			protocols+=("$arg")
+			;;
+		esac
+	done
 	need_root
-	targets=$(_vpn_targets "$@") || exit $?
+	targets=$(_vpn_targets "${protocols[@]}") || exit $?
 	[ -n "$targets" ] || {
 		echo "no configured vpn protocols"
 		return
 	}
+	for p in $targets; do
+		"vpn_${p}_rotate_check"
+	done
+	[ "$yes" = 1 ] ||
+		confirm "$sig" "rotate VPN credentials for ${targets//$'\n'/, }? Existing clients stop working."
 	for p in $targets; do
 		"vpn_${p}_rotate"
 	done
@@ -305,9 +339,9 @@ stop [<protocol>]	Stop every configured protocol, or one
 restart [<protocol>]	Restart every configured protocol, or one
 config [<protocol>]	Show the server address, ports, public keys and clients
 add <protocol> [<name>]	Add a client; protocols: $VPN_PROTOCOLS
-remove <protocol> {<name> … | --all}	Revoke clients
+remove <protocol> {<name> … | --all [--yes]}	Revoke clients
 export [<protocol> [<name> …]] [-o <dir> | --output <dir>]	Print client configs, or write them to a directory
-rotate [<protocol>]	Issue new keys and parameters, revoking every client
+rotate [--yes] [<protocol>]	Issue new keys and parameters, revoking every client
 EOF
 }
 

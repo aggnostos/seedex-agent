@@ -43,6 +43,19 @@ no_args() {
 	[ $# -eq 1 ] || usage_error "unexpected argument '$2'" "$1"
 }
 
+# Asks before a command destroys something: <signature> <question>.
+confirm() {
+	local answer=""
+	[ -t 0 ] || usage_error "confirmation requires a terminal or --yes" "$1"
+	printf 'sdx: %s [y/N] ' "$2" >&2
+	read -r answer || echo >&2
+	case "${answer,,}" in
+	y | yes) return 0 ;;
+	esac
+	warn "cancelled"
+	exit 1
+}
+
 # Lines of "signature<tab>description" in two columns. An awk that counts
 # bytes would take the ellipsis for three characters.
 help_rows() {

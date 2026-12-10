@@ -8,7 +8,7 @@ WG_LOG_DIR="/var/log/seedex-vpn"
 
 wg_bind() {
 	local proto="$1" action
-	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate config status start stop restart upgrade; do
+	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate rotate_check config status start stop restart upgrade; do
 		eval "vpn_${proto}_${action}() { wg_${action} $proto \"\$@\"; }"
 	done
 }
@@ -341,7 +341,7 @@ wg_remove() {
 	shift
 	local all=0 name
 	[ "$1" != --all ] || all=1
-	[ -f "$WG_CONFIG" ] || die_hint "$WG_PROTO is not configured" "sdx vpn add $WG_PROTO <name>"
+	[ -f "$WG_CONFIG" ] || die "$WG_CONFIG not found"
 
 	local -a targets=()
 	local f
@@ -350,10 +350,6 @@ wg_remove() {
 			[ -f "$f" ] || continue
 			targets+=("$(basename "$f" .conf)")
 		done
-		[ "${#targets[@]}" -gt 0 ] || {
-			echo "no $WG_PROTO clients"
-			return
-		}
 	else
 		for name in "$@"; do
 			[ -f "$WG_CLIENTS/$name.conf" ] || die "$WG_PROTO client '$name' not found"
@@ -434,10 +430,16 @@ wg_ip_sync() {
 	echo "$n"
 }
 
+# What could fail a rotation, before it drops anything.
+wg_rotate_check() {
+	wg_profile "$1"
+	command -v "$WG_TOOL" >/dev/null 2>&1 || die_hint "$WG_TOOL not found" "install.sh vpn"
+	[ -f "$WG_CONFIG" ] || die "$WG_CONFIG not found"
+}
+
 wg_rotate() {
 	wg_profile "$1"
 	need_root
-	[ -f "$WG_CONFIG" ] || die "$WG_PROTO is not configured"
 	local was_running=0
 	systemctl is-active --quiet "$WG_SERVICE" 2>/dev/null && was_running=1
 	[ "$was_running" = 0 ] || wg_stop "$WG_PROTO" >/dev/null

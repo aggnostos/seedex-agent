@@ -657,13 +657,23 @@ svc_remove() {
 }
 
 svc_rotate() {
-	local p port sig="sdx proxy rotate [<protocol>]"
-	[ $# -eq 0 ] || _proto_check "$1" "$sig"
-	[ $# -le 1 ] || usage_error "unexpected argument '$2'" "$sig"
+	local p port arg list yes=0 sig="sdx proxy rotate [--yes] [<protocol>]"
+	local -a protocols=()
+	for arg in "$@"; do
+		case "$arg" in
+		--yes | -y) yes=1 ;;
+		*)
+			_proto_check "$arg" "$sig"
+			[ "${#protocols[@]}" -eq 0 ] || usage_error "unexpected argument '$arg'" "$sig"
+			protocols+=("$arg")
+			;;
+		esac
+	done
 	need_root
 	need_cmd jq
-	if [ $# -gt 0 ]; then
-		_proto_need "$1"
+	if [ "${#protocols[@]}" -gt 0 ]; then
+		_proto_need "${protocols[0]}"
+		set -- "${protocols[@]}"
 	else
 		# shellcheck disable=SC2046
 		set -- $(_proto_list)
@@ -672,6 +682,10 @@ svc_rotate() {
 			return
 		}
 	fi
+	[ -x "$BINARY" ] || die_hint "sing-box not found" "install.sh proxy"
+	list="$*"
+	[ "$yes" = 1 ] ||
+		confirm "$sig" "rotate Proxy credentials for ${list// /, }? Existing clients stop working."
 	for p in "$@"; do
 		port=$(_proto_get "$p" port)
 		backup_file "$(_proto_file "$p")"
@@ -891,7 +905,7 @@ remove <protocol> …	Remove protocols and close their ports
 export [<protocol>] [-o <dir> | --output <dir> | --link [--base64]]	Print a client config with every protocol, or with one;
 	-o writes it to a directory, --link prints share links,
 	--base64 encodes them as a subscription
-rotate [<protocol>]	Issue new credentials, the ports stay
+rotate [--yes] [<protocol>]	Issue new credentials, the ports stay
 EOF
 }
 

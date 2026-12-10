@@ -271,10 +271,18 @@ svc_remove() {
 }
 
 svc_rotate() {
-	no_args "sdx link rotate" "$@"
+	local yes=0 sig="sdx link rotate [--yes]"
+	case "${1:-}" in
+	--yes | -y)
+		yes=1
+		shift
+		;;
+	esac
+	no_args "$sig" "$@"
 	need_root
 	need_cmd openssl
 	[ -f "$LINK_CERT" ] || die_hint "link is not configured" "$LINK_INSTALL_HINT"
+	[ "$yes" = 1 ] || confirm "$sig" "rotate the Link certificate? Every router must pair again."
 	rm -f "${LINK_CERT:?}" "${LINK_KEY:?}"
 	_gen_cert >/dev/null
 	! systemctl is-active --quiet "$SERVICE" || _systemctl restart
@@ -288,7 +296,7 @@ stop	Stop the service
 restart	Restart the service
 add <router>	Pair a router: prints the command to run on it
 remove <router> …	Unpair routers
-rotate	Issue a new certificate: every router must pair again
+rotate [--yes]	Issue a new certificate: every router must pair again
 EOF
 }
 
