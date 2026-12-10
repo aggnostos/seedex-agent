@@ -83,7 +83,12 @@ cmd_control() {
 	need_root
 	for svc in $SEEDEX_SERVICES; do
 		set +e
-		_svc "$svc" "$action"
+		# shellcheck disable=SC1090
+		(
+			set -e
+			. "$(_lib "$svc")"
+			svc_control "$svc" "$action"
+		)
 		rc=$?
 		set -e
 		[ "$rc" = 0 ] || status=1

@@ -123,6 +123,53 @@ $file {
 EOF
 }
 
+_unit_disabled() {
+	case "$(systemctl is-enabled "$1" 2>/dev/null)" in
+	disabled | masked*) return 0 ;;
+	esac
+	return 1
+}
+
+# One service in a command over all of them: <service> <action>. A unit the
+# administrator disabled is not brought up. The service library names its
+# units in svc_units, each with the functions that control it.
+svc_control() {
+	local svc="$1" action="$2" unit fn run out rc outcome="" skipped=0 errors="" log
+	log=$(mktemp)
+	while read -r unit fn; do
+		run="$action"
+		if [ "$action" != stop ] && _unit_disabled "$unit"; then
+			skipped=1
+			[ "$action" = restart ] || continue
+			systemctl is-active --quiet "$unit" || continue
+			run=stop
+		fi
+		set +e
+		out=$(
+			set -e
+			"${fn}_$run" 2>"$log"
+		)
+		rc=$?
+		set -e
+		if [ "$rc" -ne 0 ]; then
+			grep -q '^sdx: ' "$log" || echo "sdx: $run failed" >>"$log"
+			errors+="$(sed -n "s/^sdx: /sdx: $svc: /p; /^hint: /p" "$log")"$'\n'
+		elif [ "$run" = "$action" ]; then
+			out="${out##*: }"
+			[ -n "$outcome" ] && [[ "$out" = already* ]] || outcome="$out"
+		fi
+	done < <(svc_units)
+	rm -f "$log"
+	[ -z "$errors" ] || {
+		printf '%s' "$errors" >&2
+		return 1
+	}
+	if [ -z "$outcome" ]; then
+		[ "$skipped" = 1 ] && outcome="disabled, skipped" || outcome="not configured"
+	fi
+	echo "$svc: $outcome"
+}
+
 _SEEDEX_IP=""
 SEEDEX_BACKUP_KEEP="${SEEDEX_BACKUP_KEEP:-3}"
 

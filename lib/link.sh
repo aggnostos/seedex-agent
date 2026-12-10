@@ -172,6 +172,10 @@ _systemctl() {
 		die_hint "cannot $1 $SERVICE" "sdx link logs"
 }
 
+svc_units() {
+	[ ! -x "$BINARY" ] || echo "$SERVICE svc"
+}
+
 svc_start() {
 	need_root
 	! _link_absent || return 0

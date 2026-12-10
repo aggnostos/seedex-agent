@@ -842,6 +842,10 @@ _systemctl() {
 		die_hint "cannot $1 $SERVICE" "sdx proxy logs"
 }
 
+svc_units() {
+	[ -z "$(_proto_list)" ] && ! systemctl is-active --quiet "$SERVICE" || echo "$SERVICE svc"
+}
+
 svc_start() {
 	need_root
 	if [ -z "$(_proto_list)" ]; then

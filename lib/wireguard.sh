@@ -8,7 +8,7 @@ WG_LOG_DIR="/var/log/seedex-vpn"
 
 wg_bind() {
 	local proto="$1" action
-	for action in port packages configured active provision genconfig add remove clients export ip_sync rotate rotate_check config status start stop restart upgrade; do
+	for action in unit port packages configured active provision genconfig add remove clients export ip_sync rotate rotate_check config status start stop restart upgrade; do
 		eval "vpn_${proto}_${action}() { wg_${action} $proto \"\$@\"; }"
 	done
 }
@@ -42,6 +42,11 @@ _wg_load_params() {
 wg_port() {
 	wg_profile "$1"
 	printf '%s/udp:%s\n' "$WG_PORT" "$WG_TITLE"
+}
+
+wg_unit() {
+	wg_profile "$1"
+	echo "$WG_SERVICE"
 }
 
 wg_packages() {

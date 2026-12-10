@@ -149,6 +149,13 @@ svc_upgrade() {
 	done
 }
 
+svc_units() {
+	local p
+	for p in $(_vpn_configured); do
+		echo "$("vpn_${p}_unit") vpn_$p"
+	done
+}
+
 svc_start() {
 	local p targets
 	_vpn_one_protocol start "$@"
